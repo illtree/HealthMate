@@ -1,0 +1,79 @@
+name: healthmate
+description: 个人健康医疗助手 - 本地加密存储 + AI问询上下文生成器
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: '>=3.10.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 状态管理
+  flutter_riverpod: ^2.5.1
+  riverpod_annotation: ^2.3.5
+
+  # 本地数据库（加密）
+  sqflite: ^2.3.3
+  sqflite_sqlcipher: ^2.1.0
+  path: ^1.9.0
+
+  # 安全存储（密钥）
+  flutter_secure_storage: ^9.0.0
+
+  # OCR - Google ML Kit（离线）
+  google_mlkit_text_recognition: ^0.13.0
+
+  # 语音输入 STT - Google ML Kit（离线）
+  speech_to_text: ^6.6.2
+
+  # 语音输出 TTS
+  flutter_tts: ^4.0.2
+
+  # 相机 & 图片选择
+  camera: ^0.11.0
+  image_picker: ^1.1.2
+
+  # 文件操作 & 权限
+  permission_handler: ^11.3.1
+  path_provider: ^2.1.3
+  file_picker: ^8.1.2
+
+  # 本地通知（服药提醒）
+  flutter_local_notifications: ^17.2.2
+  timezone: ^0.9.4
+
+  # UI 工具
+  intl: ^0.19.0
+  uuid: ^4.4.0
+  share_plus: ^9.0.0
+
+  # 加密工具
+  encrypt: ^5.0.3
+  crypto: ^3.0.3
+
+  # 图标
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+  riverpod_generator: ^2.4.3
+  build_runner: ^2.4.11
+  mockito: ^5.4.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/icons/
+
+  fonts:
+    - family: NotoSansSC
+      fonts:
+        - asset: assets/fonts/NotoSansSC-Regular.ttf
+        - asset: assets/fonts/NotoSansSC-Bold.ttf
+          weight: 700

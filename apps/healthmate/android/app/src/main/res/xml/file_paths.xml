@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 应用内部文件（加密后的照片、音频） -->
+    <files-path name="internal_files" path="." />
+    <!-- 应用缓存（临时文件） -->
+    <cache-path name="cache" path="." />
+    <!-- 外部存储（导出的备份文件） -->
+    <external-files-path name="external_files" path="." />
+</paths>
