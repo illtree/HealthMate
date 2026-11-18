@@ -78,7 +78,7 @@ class _EmptyState extends StatelessWidget {
           Icon(
             Icons.health_and_safety_outlined,
             size: 80,
-            color: Theme.of(context).colorScheme.primary.withOpacity(0.4),
+            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.4),
           ),
           const SizedBox(height: 24),
           Text(
