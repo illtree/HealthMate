@@ -97,4 +97,12 @@ class DatabaseSchema {
     createConditionsTable,
     createRemindersTable,
   ];
+
+  /// 索引：加快时间轴查询（按档案+时间排序）
+  static const String createIndexes = '''
+    CREATE INDEX IF NOT EXISTS idx_records_profile_time
+      ON health_records(profile_id, event_time DESC);
+    CREATE INDEX IF NOT EXISTS idx_records_deleted
+      ON health_records(is_deleted, profile_id);
+  ''';
 }

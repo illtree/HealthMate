@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
 /// 记录来源
@@ -149,7 +150,7 @@ class HealthRecord {
       'type': type.name,
       'content': content,
       'raw_file_path': rawFilePath,
-      'structured': structured.toString(), // JSON encode in production
+      'structured': jsonEncode(structured),
       'tags': tags.join(','),
       'is_archived': isArchived ? 1 : 0,
       'is_deleted': isDeleted ? 1 : 0,
@@ -167,7 +168,9 @@ class HealthRecord {
       type: RecordType.values.byName(map['type'] as String),
       content: map['content'] as String,
       rawFilePath: map['raw_file_path'] as String?,
-      structured: const {}, // JSON decode in production
+      structured: map['structured'] != null && (map['structured'] as String).isNotEmpty
+          ? Map<String, dynamic>.from(jsonDecode(map['structured'] as String) as Map)
+          : {},
       tags: (map['tags'] as String).isEmpty
           ? []
           : (map['tags'] as String).split(','),
