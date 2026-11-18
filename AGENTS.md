@@ -120,6 +120,56 @@ class HealthProfile {
 
 ---
 
+## 核心设计优先级
+
+> **功能完整 > 数据安全 > 流畅性能**
+> 所有 AI Agent 在做技术取舍时必须遵循此顺序。
+
+### 功能完整（最高优先级）
+- 所有计划功能必须可用，不可静默裁剪
+- 任何异常（OCR失败、录音被占用、网络断开）必须有明确的用户可见提示
+- 边界情况必须处理：老人可能输入空内容、反复点击、切换到其他App再回来
+
+### 数据安全（第二优先级）
+- 数据库必须加密（SQLCipher），无论如何不能跳过
+- 所有加密/解密操作必须在后台 Isolate 执行，绝不阻塞 UI 主线程
+- AI 调用前必须脱敏（真实姓名→"用户"，不发送身份证号）
+- 文件（照片/音频）加密存储，密钥存 Android Keystore
+
+### 流畅性能（第三优先级，老年用户体验关键）
+目标设备：Android 8.0+，包括 2GB RAM 的中低端机。
+
+**强制性能规范（所有 Agent 编写代码时必须遵守）：**
+
+```dart
+// ✅ 正确：ListView.builder 懒加载
+ListView.builder(itemBuilder: (ctx, i) => RecordCard(records[i]))
+
+// ❌ 错误：一次性渲染所有子项
+ListView(children: records.map((r) => RecordCard(r)).toList())
+
+// ✅ 正确：数据库操作在 Isolate
+final records = await compute(queryRecords, profileId);
+
+// ❌ 错误：在主线程做数据库/加密
+final records = db.querySync(profileId); // 阻塞UI
+
+// ✅ 正确：能用 const 就用 const
+const SizedBox(height: 16)
+const Text('健康记录')
+
+// ✅ 正确：OCR异步，先显示图片再识别
+// 1. 立即显示原图（用户不等待）
+// 2. 后台跑 OCR
+// 3. OCR 完成后更新文字区域
+```
+
+**关键响应时间要求：**
+- 页面切换：< 100ms
+- 语音按下即录：< 50ms（提前初始化录音引擎）
+- 时间轴滚动：稳定 60fps
+- OCR 识别：后台执行，不阻塞用户操作
+
 ## AI Agent 工作规范
 
 ### 接手任务时必读

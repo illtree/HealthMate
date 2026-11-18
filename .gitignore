@@ -1,0 +1,15 @@
+# HealthMate 根目录 gitignore
+# Flutter 构建产物（在 apps/ 子目录中）
+apps/healthmate/build/
+apps/healthmate/.dart_tool/
+apps/healthmate/.flutter-plugins
+apps/healthmate/.flutter-plugins-dependencies
+apps/healthmate/android/local.properties
+apps/healthmate/android/app/src/main/java/io/flutter/plugins/
+apps/healthmate/pubspec.lock
+
+# IDE
+.idea/
+.vscode/
+*.iml
+.DS_Store

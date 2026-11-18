@@ -1,0 +1,34 @@
+# Flutter/Dart build outputs
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Android
+android/local.properties
+android/.gradle/
+android/app/google-services.json
+android/app/src/main/java/io/flutter/plugins/
+
+# iOS
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/.generated/
+ios/Flutter/App.framework
+ios/Runner/GeneratedPluginRegistrant.*
+*.ipa
+
+# General
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.idea/
+.vscode/
+*.iml
+
+# Dart
+.packages
+pubspec.lock
