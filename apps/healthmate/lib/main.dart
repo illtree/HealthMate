@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'shared/theme/app_theme.dart';
+import 'features/splash/splash_page.dart';
+import 'features/onboarding/onboarding_page.dart';
 import 'features/timeline/timeline_page.dart';
 import 'features/profile/profile_page.dart';
 import 'features/ai_export/ai_export_page.dart';
@@ -8,7 +10,6 @@ import 'features/settings/settings_page.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // TODO: 初始化数据库、加密、通知
   runApp(
     const ProviderScope(
       child: HealthMateApp(),
@@ -24,12 +25,18 @@ class HealthMateApp extends ConsumerWidget {
     return MaterialApp(
       title: 'HealthMate 健康伴侣',
       theme: AppTheme.light(),
-      home: const MainShell(),
       debugShowCheckedModeBanner: false,
+      initialRoute: '/splash',
+      routes: {
+        '/splash':      (_) => const SplashPage(),
+        '/onboarding':  (_) => const OnboardingPage(),
+        '/home':        (_) => const MainShell(),
+      },
     );
   }
 }
 
+/// 主界面壳（底部导航）
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
 
@@ -56,22 +63,26 @@ class _MainShellState extends State<MainShell> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
-        onDestinationSelected: (index) => setState(() => _currentIndex = index),
+        onDestinationSelected: (i) => setState(() => _currentIndex = i),
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.timeline),
+            icon: Icon(Icons.timeline_outlined),
+            selectedIcon: Icon(Icons.timeline),
             label: '记录',
           ),
           NavigationDestination(
-            icon: Icon(Icons.person),
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
             label: '档案',
           ),
           NavigationDestination(
             icon: Icon(Icons.smart_toy_outlined),
+            selectedIcon: Icon(Icons.smart_toy),
             label: '问AI',
           ),
           NavigationDestination(
-            icon: Icon(Icons.settings),
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
             label: '设置',
           ),
         ],
