@@ -13,3 +13,6 @@ apps/healthmate/pubspec.lock
 .vscode/
 *.iml
 .DS_Store
+
+# Local built APKs
+releases/*.apk
