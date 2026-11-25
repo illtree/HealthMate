@@ -223,9 +223,10 @@ class MedicalTextExtractor {
       ].reduce((a, b) => a < b ? a : b);
 
       var medName = line.substring(0, cutIdx).trim();
-      // 去除序号前缀如 "1."、"Rp:"、"·"
+      // 去除序号前缀与表格竖线等符号如 "1."、"Rp:"、"·"、"|"
       medName = medName
-          .replaceFirst(RegExp(r'^(?:Rp[:：\s]*|\d+[\.、\)]\s*|[·•\-]\s*)'), '')
+          .replaceFirst(RegExp(r'^(?:Rp[:：\s]*|\d+[\.、\)]\s*|[·•\-|｜\[\]【】]+\s*)'), '')
+          .replaceAll(RegExp(r'[|｜]+$'), '')
           .trim();
 
       // 过滤非药名行（如纯数字、检验指标参考值“空腹血糖 6.1 mmol/L”）

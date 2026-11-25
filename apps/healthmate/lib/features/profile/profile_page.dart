@@ -98,11 +98,12 @@ class _ProfileBody extends ConsumerWidget {
           ],
         ),
         _SectionCard(
-          title: '⚠️ 过敏史',
+          title: '过敏史',
           icon: Icons.warning_amber,
           children: [
             ...profile.allergies.map((a) => _ListItem(
                   text: a,
+                  onTap: () => _editAllergy(context, ref, profile, a),
                   onDelete: () => _deleteAllergy(context, ref, profile, a),
                 )),
             _AddButton(
@@ -118,6 +119,7 @@ class _ProfileBody extends ConsumerWidget {
             ...profile.conditions.map((c) => _ListItem(
                   text: '${c.name}${c.diagnosedYear != null ? '（${c.diagnosedYear}年确诊）' : ''}',
                   subtitle: c.notes,
+                  onTap: () => _editCondition(context, ref, profile, c),
                   onDelete: () => _deleteCondition(context, ref, profile, c),
                 )),
             _AddButton(
@@ -135,6 +137,7 @@ class _ProfileBody extends ConsumerWidget {
                   subtitle: [m.dosage, m.frequency, m.purpose]
                       .where((s) => s != null && s.isNotEmpty)
                       .join(' · '),
+                  onTap: () => _editMedication(context, ref, profile, m),
                   onDelete: () => _deleteMedication(context, ref, profile, m),
                 )),
             _AddButton(
@@ -144,12 +147,13 @@ class _ProfileBody extends ConsumerWidget {
           ],
         ),
         _SectionCard(
-          title: '🔩 植入设备',
+          title: '植入设备',
           icon: Icons.settings_input_component,
           children: [
             ...profile.implants.map((i) => _ListItem(
                   text: i.name,
                   subtitle: i.notes,
+                  onTap: () => _editImplant(context, ref, profile, i),
                   onDelete: () => _deleteImplant(context, ref, profile, i),
                 )),
             _AddButton(
@@ -165,6 +169,7 @@ class _ProfileBody extends ConsumerWidget {
             ...profile.emergencyContacts.map((c) => _ListItem(
                   text: '${c.name}${c.relationship != null ? '（${c.relationship}）' : ''}',
                   subtitle: c.phone,
+                  onTap: () => _editContact(context, ref, profile, c),
                 )),
             _AddButton(
               label: '添加紧急联系人',
@@ -228,6 +233,21 @@ class _ProfileBody extends ConsumerWidget {
     );
   }
 
+  void _editAllergy(BuildContext context, WidgetRef ref, HealthProfile profile, String current) {
+    _showSimpleInputDialog(
+      context: context,
+      title: '查看/编辑过敏原',
+      hint: '例如：青霉素、花生、海鲜',
+      initialValue: current,
+      confirmText: '保存',
+      onConfirm: (text) {
+        if (text.trim().isEmpty) return;
+        final updated = profile.allergies.map((a) => a == current ? text.trim() : a).toList();
+        _saveProfile(context, ref, _copy(profile, allergies: updated));
+      },
+    );
+  }
+
   void _addCondition(BuildContext context, WidgetRef ref, HealthProfile profile) {
     showModalBottomSheet(
       context: context,
@@ -235,6 +255,21 @@ class _ProfileBody extends ConsumerWidget {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (_) => _ConditionSheet(
         onSave: (cond) => _saveProfile(context, ref, _copy(profile, conditions: [...profile.conditions, cond])),
+      ),
+    );
+  }
+
+  void _editCondition(BuildContext context, WidgetRef ref, HealthProfile profile, ChronicCondition current) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => _ConditionSheet(
+        initial: current,
+        onSave: (cond) {
+          final updated = profile.conditions.map((c) => identical(c, current) || c.name == current.name ? cond : c).toList();
+          _saveProfile(context, ref, _copy(profile, conditions: updated));
+        },
       ),
     );
   }
@@ -250,6 +285,21 @@ class _ProfileBody extends ConsumerWidget {
     );
   }
 
+  void _editMedication(BuildContext context, WidgetRef ref, HealthProfile profile, Medication current) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => _MedicationSheet(
+        initial: current,
+        onSave: (med) {
+          final updated = profile.currentMedications.map((m) => m.id == current.id ? med : m).toList();
+          _saveProfile(context, ref, _copy(profile, medications: updated));
+        },
+      ),
+    );
+  }
+
   void _addImplant(BuildContext context, WidgetRef ref, HealthProfile profile) {
     showModalBottomSheet(
       context: context,
@@ -257,6 +307,21 @@ class _ProfileBody extends ConsumerWidget {
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (_) => _ImplantSheet(
         onSave: (implant) => _saveProfile(context, ref, _copy(profile, implants: [...profile.implants, implant])),
+      ),
+    );
+  }
+
+  void _editImplant(BuildContext context, WidgetRef ref, HealthProfile profile, MedicalImplant current) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => _ImplantSheet(
+        initial: current,
+        onSave: (implant) {
+          final updated = profile.implants.map((i) => i.id == current.id ? implant : i).toList();
+          _saveProfile(context, ref, _copy(profile, implants: updated));
+        },
       ),
     );
   }
@@ -269,6 +334,21 @@ class _ProfileBody extends ConsumerWidget {
       builder: (_) => _ContactSheet(
         onSave: (contact) => _saveProfile(context, ref,
             _copy(profile, emergencyContacts: [...profile.emergencyContacts, contact])),
+      ),
+    );
+  }
+
+  void _editContact(BuildContext context, WidgetRef ref, HealthProfile profile, EmergencyContact current) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => _ContactSheet(
+        initial: current,
+        onSave: (contact) {
+          final updated = profile.emergencyContacts.map((c) => identical(c, current) || (c.name == current.name && c.phone == current.phone) ? contact : c).toList();
+          _saveProfile(context, ref, _copy(profile, emergencyContacts: updated));
+        },
       ),
     );
   }
@@ -305,8 +385,10 @@ class _ProfileBody extends ConsumerWidget {
     required String title,
     required String hint,
     required ValueChanged<String> onConfirm,
+    String? initialValue,
+    String confirmText = '添加',
   }) {
-    final controller = TextEditingController();
+    final controller = TextEditingController(text: initialValue);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -324,7 +406,7 @@ class _ProfileBody extends ConsumerWidget {
               onConfirm(controller.text);
               Navigator.pop(ctx);
             },
-            child: const Text('添加'),
+            child: Text(confirmText),
           ),
         ],
       ),
@@ -504,17 +586,26 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
 // ─────────────────── 表单弹窗 ───────────────────
 
 class _ConditionSheet extends StatefulWidget {
+  final ChronicCondition? initial;
   final ValueChanged<ChronicCondition> onSave;
-  const _ConditionSheet({required this.onSave});
+  const _ConditionSheet({this.initial, required this.onSave});
 
   @override
   State<_ConditionSheet> createState() => _ConditionSheetState();
 }
 
 class _ConditionSheetState extends State<_ConditionSheet> {
-  final _nameCtrl = TextEditingController();
-  final _yearCtrl = TextEditingController();
-  final _notesCtrl = TextEditingController();
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _yearCtrl;
+  late final TextEditingController _notesCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initial?.name);
+    _yearCtrl = TextEditingController(text: widget.initial?.diagnosedYear);
+    _notesCtrl = TextEditingController(text: widget.initial?.notes);
+  }
 
   @override
   void dispose() {
@@ -525,7 +616,7 @@ class _ConditionSheetState extends State<_ConditionSheet> {
   @override
   Widget build(BuildContext context) {
     return _SheetScaffold(
-      title: '添加慢性病',
+      title: widget.initial == null ? '添加慢性病' : '慢性病详情 / 编辑',
       onSave: _save,
       child: Column(children: [
         _FieldInput(controller: _nameCtrl, label: '病名 *', hint: '例如：高血压'),
@@ -552,18 +643,28 @@ class _ConditionSheetState extends State<_ConditionSheet> {
 }
 
 class _MedicationSheet extends StatefulWidget {
+  final Medication? initial;
   final ValueChanged<Medication> onSave;
-  const _MedicationSheet({required this.onSave});
+  const _MedicationSheet({this.initial, required this.onSave});
 
   @override
   State<_MedicationSheet> createState() => _MedicationSheetState();
 }
 
 class _MedicationSheetState extends State<_MedicationSheet> {
-  final _nameCtrl = TextEditingController();
-  final _dosageCtrl = TextEditingController();
-  final _freqCtrl = TextEditingController();
-  final _purposeCtrl = TextEditingController();
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _dosageCtrl;
+  late final TextEditingController _freqCtrl;
+  late final TextEditingController _purposeCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initial?.name);
+    _dosageCtrl = TextEditingController(text: widget.initial?.dosage);
+    _freqCtrl = TextEditingController(text: widget.initial?.frequency);
+    _purposeCtrl = TextEditingController(text: widget.initial?.purpose);
+  }
 
   @override
   void dispose() {
@@ -575,7 +676,7 @@ class _MedicationSheetState extends State<_MedicationSheet> {
   @override
   Widget build(BuildContext context) {
     return _SheetScaffold(
-      title: '添加药物',
+      title: widget.initial == null ? '添加药物' : '用药详情 / 编辑',
       onSave: _save,
       child: Column(children: [
         _FieldInput(controller: _nameCtrl, label: '药品名 *', hint: '例如：二甲双胍'),
@@ -594,28 +695,48 @@ class _MedicationSheetState extends State<_MedicationSheet> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请填写药品名')));
       return;
     }
-    widget.onSave(Medication.create(
-      name: _nameCtrl.text.trim(),
-      dosage: _dosageCtrl.text.trim().isEmpty ? null : _dosageCtrl.text.trim(),
-      frequency: _freqCtrl.text.trim().isEmpty ? null : _freqCtrl.text.trim(),
-      purpose: _purposeCtrl.text.trim().isEmpty ? null : _purposeCtrl.text.trim(),
-    ));
+    final med = widget.initial == null
+        ? Medication.create(
+            name: _nameCtrl.text.trim(),
+            dosage: _dosageCtrl.text.trim().isEmpty ? null : _dosageCtrl.text.trim(),
+            frequency: _freqCtrl.text.trim().isEmpty ? null : _freqCtrl.text.trim(),
+            purpose: _purposeCtrl.text.trim().isEmpty ? null : _purposeCtrl.text.trim(),
+          )
+        : Medication(
+            id: widget.initial!.id,
+            name: _nameCtrl.text.trim(),
+            dosage: _dosageCtrl.text.trim().isEmpty ? null : _dosageCtrl.text.trim(),
+            frequency: _freqCtrl.text.trim().isEmpty ? null : _freqCtrl.text.trim(),
+            purpose: _purposeCtrl.text.trim().isEmpty ? null : _purposeCtrl.text.trim(),
+            isActive: widget.initial!.isActive,
+            startDate: widget.initial!.startDate,
+          );
+    widget.onSave(med);
     Navigator.pop(context);
   }
 }
 
 class _ImplantSheet extends StatefulWidget {
+  final MedicalImplant? initial;
   final ValueChanged<MedicalImplant> onSave;
-  const _ImplantSheet({required this.onSave});
+  const _ImplantSheet({this.initial, required this.onSave});
 
   @override
   State<_ImplantSheet> createState() => _ImplantSheetState();
 }
 
 class _ImplantSheetState extends State<_ImplantSheet> {
-  final _nameCtrl = TextEditingController();
-  final _brandCtrl = TextEditingController();
-  final _notesCtrl = TextEditingController();
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _brandCtrl;
+  late final TextEditingController _notesCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initial?.name);
+    _brandCtrl = TextEditingController(text: widget.initial?.brand);
+    _notesCtrl = TextEditingController(text: widget.initial?.notes);
+  }
 
   @override
   void dispose() {
@@ -626,7 +747,7 @@ class _ImplantSheetState extends State<_ImplantSheet> {
   @override
   Widget build(BuildContext context) {
     return _SheetScaffold(
-      title: '添加植入设备',
+      title: widget.initial == null ? '添加植入设备' : '植入设备详情 / 编辑',
       onSave: _save,
       child: Column(children: [
         _FieldInput(controller: _nameCtrl, label: '设备名 *', hint: '例如：心脏起搏器'),
@@ -644,9 +765,10 @@ class _ImplantSheetState extends State<_ImplantSheet> {
       return;
     }
     widget.onSave(MedicalImplant(
-      id: 'implant-${DateTime.now().millisecondsSinceEpoch}',
+      id: widget.initial?.id ?? 'implant-${DateTime.now().millisecondsSinceEpoch}',
       name: _nameCtrl.text.trim(),
       brand: _brandCtrl.text.trim().isEmpty ? null : _brandCtrl.text.trim(),
+      implantDate: widget.initial?.implantDate,
       notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
     ));
     Navigator.pop(context);
@@ -654,17 +776,26 @@ class _ImplantSheetState extends State<_ImplantSheet> {
 }
 
 class _ContactSheet extends StatefulWidget {
+  final EmergencyContact? initial;
   final ValueChanged<EmergencyContact> onSave;
-  const _ContactSheet({required this.onSave});
+  const _ContactSheet({this.initial, required this.onSave});
 
   @override
   State<_ContactSheet> createState() => _ContactSheetState();
 }
 
 class _ContactSheetState extends State<_ContactSheet> {
-  final _nameCtrl = TextEditingController();
-  final _phoneCtrl = TextEditingController();
-  final _relCtrl = TextEditingController();
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _phoneCtrl;
+  late final TextEditingController _relCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initial?.name);
+    _phoneCtrl = TextEditingController(text: widget.initial?.phone);
+    _relCtrl = TextEditingController(text: widget.initial?.relationship);
+  }
 
   @override
   void dispose() {
@@ -675,7 +806,7 @@ class _ContactSheetState extends State<_ContactSheet> {
   @override
   Widget build(BuildContext context) {
     return _SheetScaffold(
-      title: '添加紧急联系人',
+      title: widget.initial == null ? '添加紧急联系人' : '紧急联系人详情 / 编辑',
       onSave: _save,
       child: Column(children: [
         _FieldInput(controller: _nameCtrl, label: '姓名 *', hint: '例如：王小明'),
@@ -827,24 +958,32 @@ class _InfoRow extends StatelessWidget {
 class _ListItem extends StatelessWidget {
   final String text;
   final String? subtitle;
+  final VoidCallback? onTap;
   final VoidCallback? onDelete;
 
-  const _ListItem({required this.text, this.subtitle, this.onDelete});
+  const _ListItem({required this.text, this.subtitle, this.onTap, this.onDelete});
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
       contentPadding: EdgeInsets.zero,
+      onTap: onTap,
       title: Text(text, style: const TextStyle(fontSize: 17)),
       subtitle: subtitle != null && subtitle!.isNotEmpty
           ? Text(subtitle!, style: const TextStyle(fontSize: 14, color: Colors.grey))
           : null,
-      trailing: onDelete != null
-          ? IconButton(
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (onTap != null)
+            const Icon(Icons.chevron_right, color: Colors.grey),
+          if (onDelete != null)
+            IconButton(
               icon: const Icon(Icons.delete_outline, color: Colors.red),
               onPressed: onDelete,
-            )
-          : null,
+            ),
+        ],
+      ),
     );
   }
 }
