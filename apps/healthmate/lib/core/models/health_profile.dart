@@ -106,11 +106,12 @@ class HealthProfile {
     required this.updatedAt,
   });
 
-  factory HealthProfile.create({required String name}) {
+  factory HealthProfile.create({required String name, DateTime? birthDate}) {
     final now = DateTime.now();
     return HealthProfile(
       id: const Uuid().v4(),
       name: name,
+      birthDate: birthDate,
       createdAt: now,
       updatedAt: now,
     );

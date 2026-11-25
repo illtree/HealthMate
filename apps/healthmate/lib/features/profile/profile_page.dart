@@ -1,11 +1,8 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
-import '../../core/services/medical_text_extractor.dart';
+import '../../shared/widgets/id_card_scan_helper.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
 
 /// 健康档案页（连接真实数据）
@@ -449,64 +446,20 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
   }
 
   Future<void> _scanIdCard() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.camera_alt, color: Color(0xFF1A7A6E)),
-              title: const Text('拍照识别身份证/医保卡', style: TextStyle(fontSize: 18)),
-              subtitle: const Text('仅本地识别姓名和生日，不保存证件照片与号码'),
-              onTap: () => Navigator.pop(ctx, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library, color: Color(0xFF1A7A6E)),
-              title: const Text('从相册选择证件照片', style: TextStyle(fontSize: 18)),
-              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (source == null) return;
-
-    final picker = ImagePicker();
-    final xFile = await picker.pickImage(source: source);
-    if (xFile == null) return;
-
     setState(() => _isScanning = true);
-    try {
-      final recognizer = TextRecognizer(script: TextRecognitionScript.chinese);
-      final result = await recognizer.processImage(InputImage.fromFile(File(xFile.path)));
-      await recognizer.close();
-
-      final parsed = MedicalTextExtractor.parseIdCardOcr(result.text);
-      if (!mounted) return;
-
-      if (!parsed.hasAny) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('未识别到姓名或出生日期，请保持光线充足重试')),
-        );
-        return;
-      }
-
-      setState(() {
+    final parsed = await scanIdCardWithUi(context);
+    if (!mounted) return;
+    setState(() {
+      _isScanning = false;
+      if (parsed != null) {
         if (parsed.name != null) _nameCtrl.text = parsed.name!;
         if (parsed.birthDate != null) _birthDate = parsed.birthDate;
-      });
+      }
+    });
+    if (parsed != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('✅ 已识别证件信息，请核对后点击保存')),
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('证件识别失败：$e'), backgroundColor: Colors.orange),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isScanning = false);
     }
   }
 

@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
 import '../../shared/theme/app_theme.dart';
+import '../../shared/widgets/profile_switcher_button.dart';
 import '../emergency/emergency_page.dart';
 import 'reminder_page.dart';
 
@@ -113,7 +114,7 @@ class SettingsPage extends ConsumerWidget {
                     _Tile(
                       icon: Icons.person_add_alt_1,
                       title: '新建档案',
-                      onTap: () => _createProfile(context, ref),
+                      onTap: () => showCreateProfileDialog(context, ref),
                     ),
                   ],
                 );
@@ -181,44 +182,6 @@ class SettingsPage extends ConsumerWidget {
     if (rate <= 0.6) return '正常';
     if (rate <= 0.8) return '快';
     return '最快';
-  }
-
-  void _createProfile(BuildContext context, WidgetRef ref) {
-    final ctrl = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('新建档案'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: '请输入名字，例如：爸爸'),
-          style: const TextStyle(fontSize: 18),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          ElevatedButton(
-            onPressed: () async {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              Navigator.pop(ctx);
-              final profile = HealthProfile.create(name: name);
-              final dao = ref.read(profileDaoProvider);
-              await dao.insertProfile(profile);
-              ref.invalidate(allProfilesProvider);
-              // 自动切换到新档案并持久化
-              await switchActiveProfile(ref, profile.id);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('✅ 已创建档案：$name')),
-                );
-              }
-            },
-            child: const Text('创建'),
-          ),
-        ],
-      ),
-    );
   }
 
   void _confirmDeleteProfile(BuildContext context, WidgetRef ref, HealthProfile profile) {
