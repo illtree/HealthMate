@@ -27,7 +27,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:file_selector_macos/file_selector_macos.dart';
 import 'package:image_picker_macos/image_picker_macos.dart';
 import 'package:path_provider_foundation/path_provider_foundation.dart';
-import 'package:speech_to_text_macos/speech_to_text_macos.dart';
 import 'package:sqflite_darwin/sqflite_darwin.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector_windows/file_selector_windows.dart';
@@ -231,15 +230,6 @@ class _PluginRegistrant {
       } catch (err) {
         print(
           '`path_provider_foundation` threw an error: $err. '
-          'The app may not function as expected until you remove this plugin from pubspec.yaml'
-        );
-      }
-
-      try {
-        SpeechToTextMacOS.registerWith();
-      } catch (err) {
-        print(
-          '`speech_to_text_macos` threw an error: $err. '
           'The app may not function as expected until you remove this plugin from pubspec.yaml'
         );
       }

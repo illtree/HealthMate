@@ -27,8 +27,6 @@ dependencies:
   google_mlkit_text_recognition: ^0.13.0
 
   # 语音输入 STT - Google ML Kit（离线）
-  speech_to_text: ^6.5.0
-
   # 语音输出 TTS
   flutter_tts: ^4.0.2
 

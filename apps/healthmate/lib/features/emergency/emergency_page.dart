@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
-import '../voice/voice_page.dart';
+import '../voice/voice_service.dart';
 
 /// 紧急医疗卡页面
 ///

@@ -4,6 +4,7 @@ import '../../core/database/providers.dart';
 import '../../core/models/health_record.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
 import '../voice/voice_page.dart';
+import '../voice/voice_service.dart';
 import '../capture/capture_page.dart';
 
 /// 时间轴主页面（连接真实数据）
@@ -85,8 +86,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
           FloatingActionButton.extended(
             heroTag: 'voice',
             onPressed: _openVoice,
-            icon: const Icon(Icons.mic, size: 28),
-            label: const Text('语音记录', style: TextStyle(fontSize: 18)),
+            icon: const Icon(Icons.edit_note, size: 28),
+            label: const Text('记一笔', style: TextStyle(fontSize: 18)),
             backgroundColor: const Color(0xFF1A7A6E),
             foregroundColor: Colors.white,
           ),
@@ -104,7 +105,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
 
   void _openVoice() {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const VoicePage()),
+      MaterialPageRoute(builder: (_) => const QuickNotePage()),
     );
   }
 
@@ -281,8 +282,8 @@ class _EmptyState extends StatelessWidget {
             const SizedBox(height: 40),
             ElevatedButton.icon(
               onPressed: onVoice,
-              icon: const Icon(Icons.mic, size: 26),
-              label: const Text('开始语音记录', style: TextStyle(fontSize: 20)),
+              icon: const Icon(Icons.edit_note, size: 26),
+              label: const Text('记一笔（支持输入法语音）', style: TextStyle(fontSize: 19)),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1A7A6E),
                 foregroundColor: Colors.white,
