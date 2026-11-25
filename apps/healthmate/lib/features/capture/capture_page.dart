@@ -1,0 +1,349 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
+import '../../core/database/providers.dart';
+import '../../core/models/health_record.dart';
+
+/// 拍照 + OCR 录入页
+///
+/// 性能设计（遵循 AGENTS.md 规范）：
+/// 1. 用户拍照后立即显示原图（< 100ms）
+/// 2. OCR 在后台异步进行，不阻塞 UI
+/// 3. OCR 完成后更新文字区域
+class CapturePage extends ConsumerStatefulWidget {
+  const CapturePage({super.key});
+
+  @override
+  ConsumerState<CapturePage> createState() => _CapturePageState();
+}
+
+class _CapturePageState extends ConsumerState<CapturePage> {
+  File? _imageFile;
+  bool _isOcrRunning = false;
+  bool _isSaving = false;
+  RecordType _selectedType = RecordType.report;
+  final _textController = TextEditingController();
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  // ─────────────── 图片获取 ───────────────
+
+  Future<void> _pickFromCamera() async {
+    final picker = ImagePicker();
+    final xFile = await picker.pickImage(
+      source: ImageSource.camera,
+      imageQuality: 90,     // 保持高质量（医疗报告需要清晰）
+      preferredCameraDevice: CameraDevice.rear,
+    );
+    if (xFile == null) return;
+    await _handleImage(File(xFile.path));
+  }
+
+  Future<void> _pickFromGallery() async {
+    final picker = ImagePicker();
+    final xFile = await picker.pickImage(source: ImageSource.gallery);
+    if (xFile == null) return;
+    await _handleImage(File(xFile.path));
+  }
+
+  /// 处理图片：先显示原图，然后异步 OCR
+  Future<void> _handleImage(File file) async {
+    // 步骤1：立即显示原图（用户不等待）
+    setState(() {
+      _imageFile = file;
+      _textController.text = '';
+      _isOcrRunning = true;
+    });
+
+    // 步骤2：后台 OCR（不阻塞 UI）
+    _runOcr(file);
+  }
+
+  Future<void> _runOcr(File file) async {
+    try {
+      final recognizer = TextRecognizer(script: TextRecognitionScript.chinese);
+      final inputImage = InputImage.fromFile(file);
+      final result = await recognizer.processImage(inputImage);
+      await recognizer.close();
+
+      final text = result.text.trim();
+
+      // 步骤3：OCR 完成，更新文字区域
+      if (mounted) {
+      setState(() {
+          _isOcrRunning = false;
+          _textController.text = text;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isOcrRunning = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('OCR 识别失败，请手动输入文字\n$e'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    }
+  }
+
+  // ─────────────── 保存记录 ───────────────
+
+  Future<void> _saveRecord() async {
+    final content = _textController.text.trim();
+    if (_imageFile == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先拍照或选择图片')),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      // 保存原图到 App 文档目录
+      final savedPath = await _saveImageFile(_imageFile!);
+
+      final profileId = ref.read(currentProfileIdProvider);
+      if (profileId == null) return;
+
+      final record = HealthRecord.create(
+        profileId: profileId,
+        source: RecordSource.photo,
+        type: _selectedType,
+        content: content.isEmpty ? '（图片记录，OCR未识别到文字）' : content,
+        rawFilePath: savedPath,
+      );
+
+      await ref.read(recordDaoProvider).insert(record);
+      ref.read(timelineProvider.notifier).prependRecord(record);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('✅ 已保存到记录'),
+            backgroundColor: Color(0xFF1A7A6E),
+          ),
+        );
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('保存失败：$e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<String> _saveImageFile(File source) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final imgDir = Directory(p.join(appDir.path, 'photos'));
+    if (!await imgDir.exists()) await imgDir.create(recursive: true);
+    final timestamp = DateTime.now().millisecondsSinceEpoch;
+    final dest = File(p.join(imgDir.path, 'photo_$timestamp.jpg'));
+    await source.copy(dest.path);
+    return dest.path;
+  }
+
+  // ─────────────── UI ───────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('拍照记录'),
+        actions: [
+          if (_imageFile != null)
+            TextButton(
+              onPressed: (_isSaving || _isOcrRunning) ? null : _saveRecord,
+              child: _isSaving
+                  ? const SizedBox(width: 20, height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('保存', style: TextStyle(fontSize: 18)),
+            ),
+        ],
+      ),
+      body: _imageFile == null
+          ? _EmptyCapture(
+              onCamera: _pickFromCamera,
+              onGallery: _pickFromGallery,
+            )
+          : _CaptureForm(
+              imageFile: _imageFile!,
+              isOcrRunning: _isOcrRunning,
+              textController: _textController,
+              selectedType: _selectedType,
+              onTypeChanged: (t) => setState(() => _selectedType = t),
+              onRetake: _pickFromCamera,
+              onPickGallery: _pickFromGallery,
+            ),
+    );
+  }
+}
+
+// ─────────────── 子组件 ───────────────
+
+class _EmptyCapture extends StatelessWidget {
+  final VoidCallback onCamera;
+  final VoidCallback onGallery;
+  const _EmptyCapture({required this.onCamera, required this.onGallery});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.document_scanner_outlined, size: 80,
+              color: Colors.grey[400]),
+          const SizedBox(height: 24),
+          const Text('拍照保存医院报告、处方、病历',
+              style: TextStyle(fontSize: 20), textAlign: TextAlign.center),
+          const SizedBox(height: 40),
+          ElevatedButton.icon(
+            onPressed: onCamera,
+            icon: const Icon(Icons.camera_alt, size: 28),
+            label: const Text('拍 照', style: TextStyle(fontSize: 22)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1A7A6E),
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 68),
+            ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: onGallery,
+            icon: const Icon(Icons.photo_library, size: 28),
+            label: const Text('从相册选择', style: TextStyle(fontSize: 20)),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 60),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CaptureForm extends StatelessWidget {
+  final File imageFile;
+  final bool isOcrRunning;
+  final TextEditingController textController;
+  final RecordType selectedType;
+  final ValueChanged<RecordType> onTypeChanged;
+  final VoidCallback onRetake;
+  final VoidCallback onPickGallery;
+
+  static const _typeOptions = [
+    (RecordType.report, '检查报告'),
+    (RecordType.prescription, '处方'),
+    (RecordType.medicalNote, '病历'),
+    (RecordType.other, '其他'),
+  ];
+
+  const _CaptureForm({
+    required this.imageFile,
+    required this.isOcrRunning,
+    required this.textController,
+    required this.selectedType,
+    required this.onTypeChanged,
+    required this.onRetake,
+    required this.onPickGallery,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // 图片预览
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.file(imageFile, height: 220, fit: BoxFit.cover),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: onRetake,
+                icon: const Icon(Icons.camera_alt),
+                label: const Text('重新拍照'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: onPickGallery,
+                icon: const Icon(Icons.photo_library),
+                label: const Text('换一张'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        // 类型选择
+        const Text('文件类型：', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: _typeOptions.map((opt) {
+            final (type, label) = opt;
+            return ChoiceChip(
+              label: Text(label, style: const TextStyle(fontSize: 16)),
+              selected: selectedType == type,
+              onSelected: (_) => onTypeChanged(type),
+              selectedColor: const Color(0xFF1A7A6E),
+              labelStyle: TextStyle(
+                color: selectedType == type ? Colors.white : null,
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 20),
+
+        // OCR 结果
+        Row(
+          children: [
+            const Text('识别内容：', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            if (isOcrRunning) ...[
+              const SizedBox(width: 12),
+              const SizedBox(width: 18, height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(width: 8),
+              const Text('识别中...', style: TextStyle(color: Colors.grey)),
+            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: textController,
+          maxLines: 8,
+          style: const TextStyle(fontSize: 16),
+          decoration: const InputDecoration(
+            hintText: 'OCR识别结果将显示在这里，可以手动修改',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text('提示：识别可能有误，请核对重要数字（如指标数值）',
+            style: TextStyle(fontSize: 14, color: Colors.grey)),
+      ],
+    );
+  }
+}
