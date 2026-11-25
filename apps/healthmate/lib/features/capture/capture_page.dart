@@ -8,7 +8,10 @@ import 'package:path/path.dart' as p;
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
 import '../../core/models/health_record.dart';
+import '../../core/services/duplicate_detector.dart';
 import '../../core/services/medical_text_extractor.dart';
+
+enum _DuplicateAction { cancel, replace, keepBoth }
 
 /// 拍照 + OCR 录入页
 ///
@@ -113,11 +116,35 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
     setState(() => _isSaving = true);
     try {
-      // 保存原图到 App 文档目录
-      final savedPath = await _saveImageFile(_imageFile!);
-
       final profileId = ref.read(currentProfileIdProvider);
       if (profileId == null) return;
+
+      final dao = ref.read(recordDaoProvider);
+
+      // 重复检查（有识别文字时检查最近 90 天记录）
+      if (content.isNotEmpty) {
+        final recent = await dao.getRecentRecords(profileId: profileId, days: 90);
+        final dup = DuplicateDetector.findDuplicate(content, recent);
+        if (dup != null && mounted) {
+          final action = await _askDuplicateAction(dup);
+          if (action == _DuplicateAction.cancel) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('已取消，未重复保存')),
+              );
+              Navigator.of(context).pop();
+            }
+            return;
+          }
+          if (action == _DuplicateAction.replace) {
+            await dao.softDelete(dup.existing.id);
+            ref.read(timelineProvider.notifier).removeRecord(dup.existing.id);
+          }
+        }
+      }
+
+      // 保存原图到 App 文档目录
+      final savedPath = await _saveImageFile(_imageFile!);
 
       final record = HealthRecord.create(
         profileId: profileId,
@@ -127,7 +154,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         rawFilePath: savedPath,
       );
 
-      await ref.read(recordDaoProvider).insert(record);
+      await dao.insert(record);
       ref.read(timelineProvider.notifier).prependRecord(record);
 
       if (mounted) {
@@ -153,6 +180,54 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  Future<_DuplicateAction> _askDuplicateAction(DuplicateMatch match) async {
+    final t = match.existing.eventTime;
+    final dateStr = '${t.month}月${t.day}日 ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+    final res = await showDialog<_DuplicateAction>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('发现疑似重复记录'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              match.reason,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Color(0xFFD32F2F)),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '已有记录（$dateStr · ${match.existing.typeLabel}）：\n${match.existing.summary}',
+              style: const TextStyle(fontSize: 15, color: Colors.black87, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              '是否不需要重复保存，或替换原记录？',
+              style: TextStyle(fontSize: 15, color: Colors.grey),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _DuplicateAction.keepBoth),
+            child: const Text('仍保留两份'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _DuplicateAction.replace),
+            child: const Text('替换原记录'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, _DuplicateAction.cancel),
+            child: const Text('不用保存'),
+          ),
+        ],
+      ),
+    );
+    return res ?? _DuplicateAction.cancel;
   }
 
   Future<String> _saveImageFile(File source) async {
