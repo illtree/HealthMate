@@ -22,10 +22,26 @@ class HealthMateApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final fontSizePref = ref.watch(fontSizeProvider);
+    final scale = switch (fontSizePref) {
+      FontSizePreference.standard => 1.0,
+      FontSizePreference.large => 1.2,
+      FontSizePreference.huge => 1.4,
+    };
+
     return MaterialApp(
       title: 'HealthMate 健康伴侣',
       theme: AppTheme.light(),
       debugShowCheckedModeBanner: false,
+      builder: (context, child) {
+        final mediaQuery = MediaQuery.of(context);
+        return MediaQuery(
+          data: mediaQuery.copyWith(
+            textScaler: TextScaler.linear(scale),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       initialRoute: '/splash',
       routes: {
         '/splash':      (_) => const SplashPage(),

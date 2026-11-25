@@ -54,6 +54,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Flutter Embedding v2 必需 -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+
         <!-- 服药提醒：开机自启动 -->
         <receiver
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver"

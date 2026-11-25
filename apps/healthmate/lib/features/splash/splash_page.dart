@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import '../../core/database/providers.dart';
+import '../settings/reminder_service.dart';
 
 /// App 启动页：初始化数据库，判断是否首次使用
 ///
@@ -46,6 +47,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
       final results = await Future.wait([
         Future.delayed(const Duration(milliseconds: 800)), // 最短展示时间
         _loadInitialProfile(),
+        ReminderService.initialize(), // 通知服务初始化
       ]);
 
       final profileId = results[1] as String?;
