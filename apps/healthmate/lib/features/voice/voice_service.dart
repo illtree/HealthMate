@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
@@ -16,6 +17,7 @@ class VoiceService {
   final FlutterTts _tts = FlutterTts();
   bool _ttsInitialized = false;
   bool _isSpeaking = false;
+  VoidCallback? _onComplete;
 
   bool get isSpeaking => _isSpeaking;
 
@@ -25,17 +27,40 @@ class VoiceService {
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     await _tts.setPitch(1.0);
-    _tts.setCompletionHandler(() => _isSpeaking = false);
-    _tts.setErrorHandler((_) => _isSpeaking = false);
+    _tts.setCompletionHandler(() {
+      _isSpeaking = false;
+      _onComplete?.call();
+    });
+    _tts.setCancelHandler(() {
+      _isSpeaking = false;
+      _onComplete?.call();
+    });
+    _tts.setErrorHandler((_) {
+      _isSpeaking = false;
+      _onComplete?.call();
+    });
     _ttsInitialized = true;
   }
 
   /// 朗读文字（记录详情 / 紧急医疗卡）
-  Future<void> speak(String text) async {
+  Future<void> speak(
+    String text, {
+    double? speechRate,
+    VoidCallback? onComplete,
+  }) async {
     await _initTts();
     if (_isSpeaking) await stopSpeaking();
+    if (speechRate != null) {
+      await _tts.setSpeechRate(speechRate.clamp(0.1, 1.0));
+    }
+    _onComplete = onComplete;
     _isSpeaking = true;
-    await _tts.speak(text);
+    final res = await _tts.speak(text);
+    if (res != 1) {
+      _isSpeaking = false;
+      _onComplete?.call();
+      throw Exception('系统语音引擎未就绪，请检查手机「文字转语音(TTS)」设置');
+    }
   }
 
   /// 停止朗读

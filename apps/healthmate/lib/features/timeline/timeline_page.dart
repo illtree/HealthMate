@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_record.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
+import '../settings/settings_page.dart';
 import '../voice/voice_page.dart';
 import '../voice/voice_service.dart';
 import '../capture/capture_page.dart';
@@ -17,6 +18,7 @@ class TimelinePage extends ConsumerStatefulWidget {
 
 class _TimelinePageState extends ConsumerState<TimelinePage> {
   final _scrollController = ScrollController();
+  String? _speakingRecordId;
 
   @override
   void initState() {
@@ -63,6 +65,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
                 onRefresh: _onRefresh,
                 child: ListView.builder(
                   controller: _scrollController,
+                  padding: const EdgeInsets.only(bottom: 88),
                   itemCount: records.length + 1,
                   itemBuilder: (ctx, i) {
                     if (i == records.length) {
@@ -70,35 +73,20 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
                         hasMore: ref.read(timelineProvider.notifier).hasMore,
                       );
                     }
+                    final record = records[i];
                     return _RecordCard(
-                      record: records[i],
-                      onDelete: () => _deleteRecord(records[i]),
-                      onSpeak: () => _speakRecord(records[i]),
+                      record: record,
+                      isSpeaking: _speakingRecordId == record.id,
+                      onDelete: () => _deleteRecord(record),
+                      onSpeak: () => _speakRecord(record),
                     );
                   },
                 ),
               ),
       ),
-      floatingActionButton: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          FloatingActionButton.extended(
-            heroTag: 'voice',
-            onPressed: _openVoice,
-            icon: const Icon(Icons.edit_note, size: 28),
-            label: const Text('记一笔', style: TextStyle(fontSize: 18)),
-            backgroundColor: const Color(0xFF1A7A6E),
-            foregroundColor: Colors.white,
-          ),
-          const SizedBox(height: 12),
-          FloatingActionButton(
-            heroTag: 'photo',
-            onPressed: _openCamera,
-            tooltip: '拍照记录',
-            child: const Icon(Icons.camera_alt, size: 28),
-          ),
-        ],
+      floatingActionButton: _DualInputPill(
+        onNote: _openVoice,
+        onCamera: _openCamera,
       ),
     );
   }
@@ -136,21 +124,100 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
 
   Future<void> _speakRecord(HealthRecord record) async {
     final voice = ref.read(voiceServiceProvider);
+    if (_speakingRecordId == record.id) {
+      await voice.stopSpeaking();
+      if (mounted) setState(() => _speakingRecordId = null);
+      return;
+    }
+
     final text = '${record.typeLabel}，${record.eventTime.month}月'
         '${record.eventTime.day}日。${record.content}';
-    await voice.speak(text);
+    final rate = ref.read(speechRateProvider);
+
+    setState(() => _speakingRecordId = record.id);
+    try {
+      await voice.speak(
+        text,
+        speechRate: rate,
+        onComplete: () {
+          if (mounted && _speakingRecordId == record.id) {
+            setState(() => _speakingRecordId = null);
+          }
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _speakingRecordId = null);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('朗读失败：$e'), backgroundColor: Colors.orange),
+        );
+      }
+    }
   }
 }
 
 // ─────────── 子组件 ───────────
 
+/// 底部一体化胶囊按钮（左：键盘记一笔，右：相机拍照）
+class _DualInputPill extends StatelessWidget {
+  final VoidCallback onNote;
+  final VoidCallback onCamera;
+
+  const _DualInputPill({required this.onNote, required this.onCamera});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      elevation: 6,
+      borderRadius: BorderRadius.circular(28),
+      color: const Color(0xFF1A7A6E),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: onNote,
+            borderRadius: const BorderRadius.horizontal(left: Radius.circular(28)),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Row(
+                children: [
+                  Icon(Icons.keyboard_alt_outlined, color: Colors.white, size: 24),
+                  SizedBox(width: 6),
+                  Text('记一笔', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ),
+          Container(width: 1, height: 26, color: Colors.white30),
+          InkWell(
+            onTap: onCamera,
+            borderRadius: const BorderRadius.horizontal(right: Radius.circular(28)),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              child: Row(
+                children: [
+                  Icon(Icons.camera_alt, color: Colors.white, size: 24),
+                  SizedBox(width: 6),
+                  Text('拍照', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _RecordCard extends StatelessWidget {
   final HealthRecord record;
+  final bool isSpeaking;
   final VoidCallback onDelete;
   final VoidCallback onSpeak;
 
   const _RecordCard({
     required this.record,
+    required this.isSpeaking,
     required this.onDelete,
     required this.onSpeak,
   });
@@ -208,8 +275,12 @@ class _RecordCard extends StatelessWidget {
             ),
           ),
           trailing: IconButton(
-            icon: const Icon(Icons.volume_up_outlined, size: 28),
-            tooltip: '朗读',
+            icon: Icon(
+              isSpeaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined,
+              size: 28,
+              color: isSpeaking ? const Color(0xFF1A7A6E) : null,
+            ),
+            tooltip: isSpeaking ? '停止朗读' : '朗读',
             onPressed: onSpeak,
           ),
           onTap: () {
