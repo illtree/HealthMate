@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
+import '../../core/services/medical_text_extractor.dart';
 import '../../shared/widgets/id_card_scan_helper.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
+import '../timeline/record_detail_page.dart';
 
 /// 健康档案页（连接真实数据）
 class ProfilePage extends ConsumerWidget {
@@ -624,6 +626,8 @@ class _ConditionSheetState extends State<_ConditionSheet> {
         _FieldInput(controller: _yearCtrl, label: '确诊年份', hint: '例如：2018', keyboardType: TextInputType.number),
         const SizedBox(height: 12),
         _FieldInput(controller: _notesCtrl, label: '备注', hint: '可选'),
+        if (widget.initial != null)
+          _RelatedRecordsSection(keyword: widget.initial!.name),
       ]),
     );
   }
@@ -686,6 +690,8 @@ class _MedicationSheetState extends State<_MedicationSheet> {
         _FieldInput(controller: _freqCtrl, label: '频次', hint: '例如：每日两次'),
         const SizedBox(height: 12),
         _FieldInput(controller: _purposeCtrl, label: '用途', hint: '例如：控制血糖'),
+        if (widget.initial != null)
+          _RelatedRecordsSection(keyword: widget.initial!.name),
       ]),
     );
   }
@@ -899,6 +905,60 @@ class _FieldInput extends StatelessWidget {
       keyboardType: keyboardType,
       style: const TextStyle(fontSize: 18),
       decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder()),
+    );
+  }
+}
+
+// ─────────────────── 关联病历记录 ───────────────────
+
+class _RelatedRecordsSection extends ConsumerWidget {
+  final String keyword;
+  const _RelatedRecordsSection({required this.keyword});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final key = keyword.trim();
+    if (key.isEmpty) return const SizedBox.shrink();
+    final records = (ref.watch(timelineProvider).valueOrNull ?? [])
+        .where((r) => r.content.contains(key))
+        .take(5)
+        .toList();
+
+    if (records.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        const Divider(),
+        const SizedBox(height: 6),
+        Text(
+          '关联病历记录（${records.length}）',
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Color(0xFF1A7A6E)),
+        ),
+        const SizedBox(height: 6),
+        ...records.map((r) => ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: const Icon(Icons.description_outlined, color: Color(0xFF1A7A6E)),
+              title: Text(
+                MedicalTextExtractor.buildTimelineTitle(r),
+                style: const TextStyle(fontSize: 15),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                '${r.eventTime.year}-${r.eventTime.month.toString().padLeft(2, '0')}-${r.eventTime.day.toString().padLeft(2, '0')}',
+                style: const TextStyle(fontSize: 13),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => RecordDetailPage(record: r)),
+                );
+              },
+            )),
+      ],
     );
   }
 }

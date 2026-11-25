@@ -1,4 +1,5 @@
 import '../models/health_profile.dart';
+import '../models/health_record.dart';
 
 /// 证件（身份证/医保卡）OCR 解析结果
 /// 注意：出于隐私与脱敏原则，绝不返回或存储身份证号原文
@@ -67,6 +68,55 @@ class MedicalTextExtractor {
   ];
 
   static const _negations = ['无', '否认', '未见', '不详', '无明显', '排除', '非'];
+
+  static final _docIdRegex = RegExp(
+    r'(?:门诊号|住院号|病历号|处方号|检验号|报告单号|检查号|条码号)\s*[:：]?\s*([A-Za-z0-9\-]{5,24})',
+  );
+
+  static const _reportTitlePatterns = <(String, String)>[
+    ('CT诊断报告', r'CT\s*(?:诊断|检查)?报告|CT平扫|CT增强|头颅CT|胸部CT|腹部CT'),
+    ('DR诊断报告', r'DR\s*(?:诊断|检查)?报告|X线(?:诊断|检查)报告|胸片'),
+    ('核磁共振(MRI)报告', r'MRI|磁共振(?:成像)?(?:诊断|检查)?报告'),
+    ('超声(B超/彩超)报告', r'彩超|B超|超声(?:诊断|检查)报告'),
+    ('心电图报告', r'心电图(?:诊断|检查)?报告|常规心电图'),
+    ('血常规', r'血常规|血细胞分析'),
+    ('尿常规', r'尿常规|尿液分析'),
+    ('肝功能', r'肝功(?:能)?'),
+    ('肾功能', r'肾功(?:能)?'),
+    ('血脂检查', r'血脂(?:全套)?'),
+    ('血糖检查', r'空腹血糖|糖化血红蛋白|血糖检测'),
+    ('凝血功能', r'凝血(?:四项|功能)'),
+    ('甲状腺功能', r'甲功|甲状腺功能'),
+    ('出院小结', r'出院(?:小结|记录)'),
+    ('门诊病历', r'门诊病历|门诊诊疗记录'),
+    ('处方单', r'处方笺|门\(急\)诊处方|处方单|Rp\s*[:：]'),
+    ('病理报告', r'病理(?:诊断)?报告'),
+    ('胃肠镜报告', r'胃镜|肠镜'),
+  ];
+
+  /// 生成时间轴卡片的简洁标题（避免显示“姓名/性别/患者类型”等表头废话）
+  static String buildTimelineTitle(HealthRecord record) {
+    if (record.source != RecordSource.photo) {
+      return record.summary.replaceAll(RegExp(r'\s+'), ' ').trim();
+    }
+
+    final text = record.content;
+    String? detectedType;
+    for (final (label, pattern) in _reportTitlePatterns) {
+      if (RegExp(pattern, caseSensitive: false).hasMatch(text)) {
+        detectedType = label;
+        break;
+      }
+    }
+    detectedType ??= record.typeLabel;
+
+    final compact = text.replaceAll(RegExp(r'[\r\n]+'), '');
+    final idMatch = _docIdRegex.firstMatch(compact);
+    if (idMatch != null) {
+      return '$detectedType · ${idMatch.group(1)!.toUpperCase()}';
+    }
+    return detectedType;
+  }
 
   /// 从证件 OCR 原文中提取姓名和出生日期（不保留身份证号）
   static IdCardParseResult parseIdCardOcr(String rawText) {
@@ -191,7 +241,29 @@ class MedicalTextExtractor {
       }
     }
 
-    return foundNames.map((n) => ChronicCondition(name: n)).toList();
+    if (foundNames.isEmpty) return [];
+
+    // 2. 尝试提取报告年份与诊断意见，自动填入确诊年份与备注
+    final yearMatch = RegExp(
+      r'(?:报告|检查|就诊|诊断)?(?:日期|时间)?\s*[:：]?\s*(20\d{2})\s*[-年/.]\s*\d{1,2}',
+    ).firstMatch(text);
+    final diagnosedYear = yearMatch?.group(1);
+
+    final opinionMatch = RegExp(
+      r'(?:诊断意见|影像诊断|影像学意见|印象|临床诊断|初步诊断)\s*[:：]\s*([^\r\n]{4,}(?:\r?\n[^\r\n]{2,}){0,2})',
+    ).firstMatch(text);
+    String? opinionNotes = opinionMatch?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (opinionNotes != null && opinionNotes.length > 120) {
+      opinionNotes = '${opinionNotes.substring(0, 120)}...';
+    }
+
+    return foundNames
+        .map((n) => ChronicCondition(
+              name: n,
+              diagnosedYear: diagnosedYear,
+              notes: opinionNotes,
+            ))
+        .toList();
   }
 
   static List<Medication> _extractMedications(String text) {

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:healthmate/core/models/health_record.dart';
 import 'package:healthmate/core/services/medical_text_extractor.dart';
 
 void main() {
@@ -64,6 +65,43 @@ Rp:
 
       expect(info.allergies, isEmpty);
       expect(info.conditions, isEmpty);
+    });
+
+    test('从 CT 诊断报告中提取确诊年份和诊断意见备注', () {
+      const ctReport = '''
+ZXYY/CX-11-JL-27
+头颅CT诊断报告单
+检查日期：2024-08-12
+诊断意见：左侧基底节区脑梗死，建议神经内科随诊。
+''';
+      final info = MedicalTextExtractor.extractMedicalInfo(ctReport);
+      expect(info.conditions.length, equals(1));
+      expect(info.conditions.first.name, equals('脑梗死'));
+      expect(info.conditions.first.diagnosedYear, equals('2024'));
+      expect(info.conditions.first.notes, contains('左侧基底节区脑梗死'));
+    });
+  });
+
+  group('MedicalTextExtractor.buildTimelineTitle', () {
+    test('拍照记录优先显示检查类型与单据编号，忽略表头姓名等噪音', () {
+      final ct = HealthRecord.create(
+        profileId: 'p1',
+        source: RecordSource.photo,
+        type: RecordType.report,
+        content: 'ZXYY/CX-11-JL-27\n患者类型:门诊\nCT诊断报告\n门诊号:HCO8343363\n姓名:蓝玉平',
+      );
+      expect(
+        MedicalTextExtractor.buildTimelineTitle(ct),
+        equals('CT诊断报告 · HCO8343363'),
+      );
+
+      final blood = HealthRecord.create(
+        profileId: 'p1',
+        source: RecordSource.photo,
+        type: RecordType.report,
+        content: '姓名:蓝玉平 性别:男\n血常规检验报告单',
+      );
+      expect(MedicalTextExtractor.buildTimelineTitle(blood), equals('血常规'));
     });
   });
 }

@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_record.dart';
+import '../../core/services/medical_text_extractor.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
 import '../settings/settings_page.dart';
 import '../voice/voice_page.dart';
 import '../voice/voice_service.dart';
 import '../capture/capture_page.dart';
+import 'record_detail_page.dart';
 
 /// 时间轴主页面（连接真实数据）
 class TimelinePage extends ConsumerStatefulWidget {
@@ -248,8 +250,8 @@ class _RecordCard extends StatelessWidget {
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           leading: _SourceIcon(source: record.source),
           title: Text(
-            record.summary,
-            style: const TextStyle(fontSize: 18, height: 1.4),
+            MedicalTextExtractor.buildTimelineTitle(record),
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, height: 1.4),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
@@ -284,7 +286,9 @@ class _RecordCard extends StatelessWidget {
             onPressed: onSpeak,
           ),
           onTap: () {
-            // TODO: 跳转记录详情页
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => RecordDetailPage(record: record)),
+            );
           },
         ),
       ),
