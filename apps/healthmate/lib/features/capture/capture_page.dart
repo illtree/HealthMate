@@ -6,7 +6,9 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import '../../core/database/providers.dart';
+import '../../core/models/health_profile.dart';
 import '../../core/models/health_record.dart';
+import '../../core/services/medical_text_extractor.dart';
 
 /// 拍照 + OCR 录入页
 ///
@@ -135,7 +137,12 @@ class _CapturePageState extends ConsumerState<CapturePage> {
             backgroundColor: Color(0xFF1A7A6E),
           ),
         );
-        Navigator.of(context).pop();
+        if (content.isNotEmpty) {
+          await _maybePromptSyncProfile(content);
+        }
+        if (mounted) {
+          Navigator.of(context).pop();
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -156,6 +163,156 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     final dest = File(p.join(imgDir.path, 'photo_$timestamp.jpg'));
     await source.copy(dest.path);
     return dest.path;
+  }
+
+  /// 从报告/医嘱文本中提取过敏史、慢性病、用药并提示一键同步到档案
+  Future<void> _maybePromptSyncProfile(String content) async {
+    final profile = ref.read(currentProfileProvider).valueOrNull;
+    if (profile == null) return;
+
+    final raw = MedicalTextExtractor.extractMedicalInfo(content);
+    final newAllergies = raw.allergies
+        .where((a) => !profile.allergies.contains(a))
+        .toList();
+    final newConditions = raw.conditions
+        .where((c) => !profile.conditions.any((e) => e.name == c.name))
+        .toList();
+    final newMeds = raw.medications
+        .where((m) => !profile.currentMedications.any((e) => e.name == m.name))
+        .toList();
+
+    if (newAllergies.isEmpty && newConditions.isEmpty && newMeds.isEmpty) {
+      return;
+    }
+
+    final selectedAllergies = Set<String>.from(newAllergies);
+    final selectedConditions = Set<String>.from(newConditions.map((e) => e.name));
+    final selectedMeds = Set<String>.from(newMeds.map((e) => e.id));
+
+    final shouldSync = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '发现可同步到「${profile.name}」档案的信息',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  '请核对勾选要加入健康档案的项目：',
+                  style: TextStyle(fontSize: 15, color: Colors.grey),
+                ),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 320),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      ...newAllergies.map((a) => CheckboxListTile(
+                            value: selectedAllergies.contains(a),
+                            title: Text('⚠️ 过敏原：$a', style: const TextStyle(fontSize: 17)),
+                            onChanged: (v) => setSheetState(() {
+                              if (v == true) {
+                                selectedAllergies.add(a);
+                              } else {
+                                selectedAllergies.remove(a);
+                              }
+                            }),
+                          )),
+                      ...newConditions.map((c) => CheckboxListTile(
+                            value: selectedConditions.contains(c.name),
+                            title: Text('🩺 慢性病：${c.name}', style: const TextStyle(fontSize: 17)),
+                            onChanged: (v) => setSheetState(() {
+                              if (v == true) {
+                                selectedConditions.add(c.name);
+                              } else {
+                                selectedConditions.remove(c.name);
+                              }
+                            }),
+                          )),
+                      ...newMeds.map((m) => CheckboxListTile(
+                            value: selectedMeds.contains(m.id),
+                            title: Text('💊 用药：${m.name}', style: const TextStyle(fontSize: 17)),
+                            subtitle: Text(
+                              [m.dosage, m.frequency].whereType<String>().join(' · '),
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                            onChanged: (v) => setSheetState(() {
+                              if (v == true) {
+                                selectedMeds.add(m.id);
+                              } else {
+                                selectedMeds.remove(m.id);
+                              }
+                            }),
+                          )),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('跳过', style: TextStyle(fontSize: 18)),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('同步到档案', style: TextStyle(fontSize: 18)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (shouldSync != true) return;
+
+    final updated = HealthProfile(
+      id: profile.id,
+      name: profile.name,
+      avatarPath: profile.avatarPath,
+      birthDate: profile.birthDate,
+      bloodType: profile.bloodType,
+      allergies: [...profile.allergies, ...selectedAllergies],
+      conditions: [
+        ...profile.conditions,
+        ...newConditions.where((c) => selectedConditions.contains(c.name)),
+      ],
+      currentMedications: [
+        ...profile.currentMedications,
+        ...newMeds.where((m) => selectedMeds.contains(m.id)),
+      ],
+      implants: profile.implants,
+      emergencyContacts: profile.emergencyContacts,
+      createdAt: profile.createdAt,
+      updatedAt: DateTime.now(),
+    );
+
+    await ref.read(profileDaoProvider).updateProfile(updated);
+    ref.invalidate(currentProfileProvider);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('✅ 已同步到「${profile.name}」的健康档案')),
+      );
+    }
   }
 
   // ─────────────── UI ───────────────
