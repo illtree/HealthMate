@@ -53,8 +53,8 @@ class DatabaseHelper {
   Future<void> _onConfigure(Database db) async {
     await db.execute('PRAGMA foreign_keys = ON');
     // 性能优化：WAL 模式（Write-Ahead Logging）
-    // 读写可并发，时间轴滚动时不会被写入阻塞
-    await db.execute('PRAGMA journal_mode = WAL');
+    // 注意：PRAGMA journal_mode = WAL 会返回结果行，sqflite_sqlcipher 必须用 rawQuery
+    await db.rawQuery('PRAGMA journal_mode = WAL');
   }
 
   /// 首次创建数据库：建所有表
