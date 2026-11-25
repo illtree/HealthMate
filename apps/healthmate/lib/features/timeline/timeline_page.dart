@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_record.dart';
+import '../../shared/widgets/profile_switcher_button.dart';
 import '../voice/voice_page.dart';
 import '../capture/capture_page.dart';
 
@@ -47,9 +48,9 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('健康记录'),
-        actions: [
-          // 当前档案切换按钮
-          _ProfileSwitchButton(),
+        actions: const [
+          // 当前档案一键切换按钮
+          ProfileSwitcherButton(),
         ],
       ),
       body: timelineAsync.when(
@@ -141,26 +142,6 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
 }
 
 // ─────────── 子组件 ───────────
-
-class _ProfileSwitchButton extends ConsumerWidget {
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final profileAsync = ref.watch(currentProfileProvider);
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: TextButton.icon(
-        icon: const Icon(Icons.person, size: 20),
-        label: Text(
-          profileAsync.valueOrNull?.name ?? '档案',
-          style: const TextStyle(fontSize: 16),
-        ),
-        onPressed: () {
-          // TODO v0.2: 档案切换底部弹窗
-        },
-      ),
-    );
-  }
-}
 
 class _RecordCard extends StatelessWidget {
   final HealthRecord record;

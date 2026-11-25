@@ -88,7 +88,10 @@ class _SplashPageState extends ConsumerState<SplashPage>
     final dao = ref.read(profileDaoProvider);
     final profiles = await dao.getAllProfiles();
     if (profiles.isEmpty) return null;
-    // 返回最后使用的档案（目前取第一个，后续可存 SharedPreferences）
+    final lastId = await loadLastProfileId();
+    if (lastId != null && profiles.any((p) => p.id == lastId)) {
+      return lastId;
+    }
     return profiles.first.id;
   }
 

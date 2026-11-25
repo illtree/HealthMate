@@ -1,8 +1,29 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/health_record.dart';
 import '../models/health_profile.dart';
 import 'record_dao.dart';
 import 'profile_dao.dart';
+
+const _lastProfileStorage = FlutterSecureStorage();
+const _lastProfileKey = 'healthmate_last_profile_id';
+
+/// 读取上次使用的档案 ID
+Future<String?> loadLastProfileId() =>
+    _lastProfileStorage.read(key: _lastProfileKey);
+
+/// 保存当前使用的档案 ID
+Future<void> saveLastProfileId(String profileId) =>
+    _lastProfileStorage.write(key: _lastProfileKey, value: profileId);
+
+/// 统一切换当前激活档案并持久化，同时刷新依赖数据
+Future<void> switchActiveProfile(WidgetRef ref, String profileId) async {
+  ref.read(currentProfileIdProvider.notifier).state = profileId;
+  ref.invalidate(currentProfileProvider);
+  ref.invalidate(timelineProvider);
+  ref.invalidate(recentRecordsProvider);
+  await saveLastProfileId(profileId);
+}
 
 // ─────────────────── DAO Providers ───────────────────
 
@@ -119,7 +140,7 @@ final timelineProvider =
 /// 最近 N 天记录（用于 AI 上下文生成）
 final recentRecordsProvider =
     FutureProvider.family<List<HealthRecord>, int>((ref, days) async {
-  final profileId = ref.read(currentProfileIdProvider);
+  final profileId = ref.watch(currentProfileIdProvider);
   if (profileId == null) return [];
   final dao = ref.read(recordDaoProvider);
   return dao.getRecentRecords(profileId: profileId, days: days);

@@ -43,8 +43,8 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
       final dao = ref.read(profileDaoProvider);
       await dao.insertProfile(profile);
 
-      // 设置为当前档案
-      ref.read(currentProfileIdProvider.notifier).state = profile.id;
+      // 设置为当前档案并持久化
+      await switchActiveProfile(ref, profile.id);
 
       if (mounted) {
         // 跳转到主界面

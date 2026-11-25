@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
+import '../../shared/widgets/profile_switcher_button.dart';
 
 /// 健康档案页（连接真实数据）
 class ProfilePage extends ConsumerWidget {
@@ -15,6 +16,7 @@ class ProfilePage extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('健康档案'),
         actions: [
+          const ProfileSwitcherButton(),
           profileAsync.whenOrNull(
             data: (profile) => profile != null
                 ? IconButton(

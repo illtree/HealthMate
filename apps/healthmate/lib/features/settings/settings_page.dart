@@ -105,11 +105,7 @@ class SettingsPage extends ConsumerWidget {
                     ...profiles.map((p) => _ProfileTile(
                       profile: p,
                       isActive: p.id == currentProfileId,
-                      onSwitch: () {
-                        ref.read(currentProfileIdProvider.notifier).state = p.id;
-                        ref.invalidate(currentProfileProvider);
-                        ref.invalidate(timelineProvider);
-                      },
+                      onSwitch: () => switchActiveProfile(ref, p.id),
                       onDelete: profiles.length > 1
                           ? () => _confirmDeleteProfile(context, ref, p)
                           : null,
@@ -210,10 +206,8 @@ class SettingsPage extends ConsumerWidget {
               final dao = ref.read(profileDaoProvider);
               await dao.insertProfile(profile);
               ref.invalidate(allProfilesProvider);
-              // 自动切换到新档案
-              ref.read(currentProfileIdProvider.notifier).state = profile.id;
-              ref.invalidate(currentProfileProvider);
-              ref.invalidate(timelineProvider);
+              // 自动切换到新档案并持久化
+              await switchActiveProfile(ref, profile.id);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text('✅ 已创建档案：$name')),
@@ -246,10 +240,13 @@ class SettingsPage extends ConsumerWidget {
               final currentId = ref.read(currentProfileIdProvider);
               if (currentId == profile.id) {
                 final profiles = await dao.getAllProfiles();
-                ref.read(currentProfileIdProvider.notifier).state =
-                    profiles.isNotEmpty ? profiles.first.id : null;
-                ref.invalidate(currentProfileProvider);
-                ref.invalidate(timelineProvider);
+                if (profiles.isNotEmpty) {
+                  await switchActiveProfile(ref, profiles.first.id);
+                } else {
+                  ref.read(currentProfileIdProvider.notifier).state = null;
+                  ref.invalidate(currentProfileProvider);
+                  ref.invalidate(timelineProvider);
+                }
               }
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
