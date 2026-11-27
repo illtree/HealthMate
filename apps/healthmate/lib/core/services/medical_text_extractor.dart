@@ -94,7 +94,63 @@ class MedicalTextExtractor {
     ('胃肠镜报告', r'胃镜|肠镜'),
   ];
 
-  /// 生成时间轴卡片的简洁标题（避免显示“姓名/性别/患者类型”等表头废话）
+  /// 从报告 OCR 文本中提取报告/检查产生的日期
+  static DateTime? extractEventTime(String rawText) {
+    if (rawText.trim().isEmpty) return null;
+
+    final labeledDateRegex = RegExp(
+      r'(?:检查|报告|就诊|采样|开具|打印|申请|接诊|签发|检验|诊断)\s*(?:日期|时间)\s*[:：]?\s*'
+      r'(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?'
+      r'(?:\s+(\d{1,2})\s*[:：]\s*(\d{1,2}))?',
+    );
+    for (final m in labeledDateRegex.allMatches(rawText)) {
+      final parsed = _parseMatchToDateTime(m);
+      if (parsed != null) return parsed;
+    }
+
+    final lines = rawText.split(RegExp(r'[\r\n]+'));
+    final headLines = lines.take(5).join(' ');
+    final headDateRegex = RegExp(
+      r'(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?'
+      r'(?:\s+(\d{1,2})\s*[:：]\s*(\d{1,2}))?',
+    );
+    for (final m in headDateRegex.allMatches(headLines)) {
+      final parsed = _parseMatchToDateTime(m);
+      if (parsed != null) return parsed;
+    }
+
+    return null;
+  }
+
+  static DateTime? _parseMatchToDateTime(RegExpMatch m) {
+    final year = int.tryParse(m.group(1)!);
+    final month = int.tryParse(m.group(2)!);
+    final day = int.tryParse(m.group(3)!);
+    if (year == null || month == null || day == null) return null;
+    if (year > DateTime.now().year + 1) return null;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+    final hour = int.tryParse(m.group(4) ?? '') ?? 0;
+    final minute = int.tryParse(m.group(5) ?? '') ?? 0;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+    final dt = DateTime(year, month, day, hour, minute);
+    if (dt.year != year || dt.month != month || dt.day != day) return null;
+    return dt;
+  }
+
+  static final _headerNoiseRegex = RegExp(
+    r'(?:姓名|患者姓名)\s*[:：]?\s*[\u4e00-\u9fa5·]{2,8}|'
+    r'性别\s*[:：]?\s*[男女]|'
+    r'患者类型\s*[:：]?\s*[\u4e00-\u9fa5]*|'
+    r'年龄\s*[:：]?\s*\d+\s*岁?|'
+    r'科室\s*[:：]?\s*[\u4e00-\u9fa5]+|'
+    r'床号\s*[:：]?\s*[\w\-]*|'
+    r'送检医师\s*[:：]?\s*[\u4e00-\u9fa5]+|'
+    r'(?:报告|审核|操作)(?:医[师生]|者)\s*[:：]?\s*[\u4e00-\u9fa5]+',
+  );
+
+  /// 生成时间轴卡片的简洁标题（避免显示"姓名/性别/患者类型"等表头废话）
   static String buildTimelineTitle(HealthRecord record) {
     if (record.source != RecordSource.photo) {
       return record.summary.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -115,6 +171,29 @@ class MedicalTextExtractor {
     if (idMatch != null) {
       return '$detectedType · ${idMatch.group(1)!.toUpperCase()}';
     }
+
+    final lines = text.split(RegExp(r'[\r\n]+'));
+    for (final line in lines) {
+      var cleaned = line.trim();
+      if (cleaned.isEmpty) continue;
+      cleaned = cleaned.replaceAll(_headerNoiseRegex, '').trim();
+      if (RegExp(r'^[A-Za-z0-9/\-]+$').hasMatch(cleaned)) continue;
+      if (cleaned.length < 2) continue;
+      if (cleaned == detectedType) continue;
+      if (cleaned.contains(detectedType)) {
+        final rest = cleaned
+            .replaceFirst(detectedType, '')
+            .replaceAll(RegExp(r'(?:检验|检查|诊断)?报告单?'), '')
+            .trim();
+        if (rest.isEmpty) continue;
+      }
+      if (cleaned.isNotEmpty) {
+        final display =
+            cleaned.length > 20 ? '${cleaned.substring(0, 20)}…' : cleaned;
+        return '$detectedType · $display';
+      }
+    }
+
     return detectedType;
   }
 
@@ -122,7 +201,6 @@ class MedicalTextExtractor {
   static IdCardParseResult parseIdCardOcr(String rawText) {
     if (rawText.trim().isEmpty) return const IdCardParseResult();
 
-    // 1. 尝试提取 18 位身份证号中的出生日期（先去除空格/换行干扰）
     DateTime? birthDate;
     final compact = rawText.replaceAll(RegExp(r'[\s\-]'), '');
     final idMatch = _idNumberRegex.firstMatch(compact);
@@ -134,7 +212,6 @@ class MedicalTextExtractor {
         birthDate = DateTime(year, month, day);
       }
     } else {
-      // 兜底：匹配“出生 1958年6月15日”或“1958-06-15”
       final birthMatch = RegExp(
         r'(19\d{2}|20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?',
       ).firstMatch(rawText);
@@ -154,7 +231,6 @@ class MedicalTextExtractor {
       }
     }
 
-    // 2. 提取姓名
     String? name;
     final nameMatch = RegExp(
       r'姓\s*名\s*[:：]?\s*([\u4e00-\u9fa5·]{2,8})',
@@ -187,7 +263,6 @@ class MedicalTextExtractor {
   static List<String> _extractAllergies(String text) {
     final result = <String>{};
 
-    // 模式1：过敏史：青霉素、磺胺
     final historyMatches = RegExp(
       r'(?:药物|食物)?过敏史\s*[:：]\s*([^\n。；;]+)',
     ).allMatches(text);
@@ -202,7 +277,6 @@ class MedicalTextExtractor {
       }
     }
 
-    // 模式2：对XX过敏
     final directMatches = RegExp(
       r'对\s*([\u4e00-\u9fa5A-Za-z0-9]{2,12})\s*过敏',
     ).allMatches(text);
@@ -219,7 +293,6 @@ class MedicalTextExtractor {
   static List<ChronicCondition> _extractConditions(String text) {
     final foundNames = <String>{};
 
-    // 1. 匹配常见慢性病词库（带否定词过滤，如“否认高血压”）
     for (final cond in _knownConditions) {
       int start = 0;
       while (true) {
@@ -228,7 +301,6 @@ class MedicalTextExtractor {
         final prefix = text.substring(idx >= 6 ? idx - 6 : 0, idx);
         final negated = _negations.any((n) => prefix.contains(n));
         if (!negated) {
-          // 避免“2型糖尿病”和“糖尿病”同时命中重复添加
           if (cond == '糖尿病' &&
               (foundNames.contains('2型糖尿病') || foundNames.contains('1型糖尿病'))) {
             break;
@@ -243,7 +315,6 @@ class MedicalTextExtractor {
 
     if (foundNames.isEmpty) return [];
 
-    // 2. 尝试提取报告年份与诊断意见，自动填入确诊年份与备注
     final yearMatch = RegExp(
       r'(?:报告|检查|就诊|诊断)?(?:日期|时间)?\s*[:：]?\s*(20\d{2})\s*[-年/.]\s*\d{1,2}',
     ).firstMatch(text);
@@ -252,7 +323,8 @@ class MedicalTextExtractor {
     final opinionMatch = RegExp(
       r'(?:诊断意见|影像诊断|影像学意见|印象|临床诊断|初步诊断)\s*[:：]\s*([^\r\n]{4,}(?:\r?\n[^\r\n]{2,}){0,2})',
     ).firstMatch(text);
-    String? opinionNotes = opinionMatch?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    String? opinionNotes =
+        opinionMatch?.group(1)?.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (opinionNotes != null && opinionNotes.length > 120) {
       opinionNotes = '${opinionNotes.substring(0, 120)}...';
     }
@@ -288,20 +360,18 @@ class MedicalTextExtractor {
       final freqMatch = freqRegex.firstMatch(line);
       if (dosageMatch == null && freqMatch == null) continue;
 
-      // 药名通常在剂量或频次前面
       final cutIdx = [
         if (dosageMatch != null) dosageMatch.start,
         if (freqMatch != null) freqMatch.start,
       ].reduce((a, b) => a < b ? a : b);
 
       var medName = line.substring(0, cutIdx).trim();
-      // 去除序号前缀与表格竖线等符号如 "1."、"Rp:"、"·"、"|"
       medName = medName
-          .replaceFirst(RegExp(r'^(?:Rp[:：\s]*|\d+[\.、\)]\s*|[·•\-|｜\[\]【】]+\s*)'), '')
+          .replaceFirst(
+              RegExp(r'^(?:Rp[:：\s]*|\d+[\.、\)]\s*|[·•\-|｜\[\]【】]+\s*)'), '')
           .replaceAll(RegExp(r'[|｜]+$'), '')
           .trim();
 
-      // 过滤非药名行（如纯数字、检验指标参考值“空腹血糖 6.1 mmol/L”）
       if (medName.length < 2 ||
           medName.length > 20 ||
           RegExp(r'^\d+$').hasMatch(medName) ||

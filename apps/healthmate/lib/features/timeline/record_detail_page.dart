@@ -1,12 +1,13 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/database/providers.dart';
 import '../../core/models/health_record.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../settings/settings_page.dart';
 import '../voice/voice_service.dart';
 
-/// 记录详情页（查看完整文字内容、原图、朗读）
+/// 记录详情页（查看完整文字内容、原图、朗读、修改报告日期）
 class RecordDetailPage extends ConsumerStatefulWidget {
   final HealthRecord record;
 
@@ -17,7 +18,15 @@ class RecordDetailPage extends ConsumerStatefulWidget {
 }
 
 class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
+  late HealthRecord _record;
   bool _isSpeaking = false;
+  bool _isUpdatingDate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _record = widget.record;
+  }
 
   Future<void> _toggleSpeak() async {
     final voice = ref.read(voiceServiceProvider);
@@ -31,7 +40,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     setState(() => _isSpeaking = true);
     try {
       await voice.speak(
-        widget.record.content,
+        _record.content,
         speechRate: rate,
         onComplete: () {
           if (mounted) setState(() => _isSpeaking = false);
@@ -47,16 +56,74 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     }
   }
 
+  Future<void> _pickEventDate() async {
+    final now = DateTime.now();
+    final lastDate = DateTime(now.year, now.month, now.day);
+    final firstDate = DateTime(1990);
+    var initialDate = DateTime(
+      _record.eventTime.year,
+      _record.eventTime.month,
+      _record.eventTime.day,
+    );
+    if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+    if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: '选择报告/检查产生日期',
+    );
+    if (picked == null || !mounted) return;
+
+    await _updateEventTime(DateTime(picked.year, picked.month, picked.day));
+  }
+
+  Future<void> _updateEventTime(DateTime newTime) async {
+    if (_isUpdatingDate) return;
+    setState(() => _isUpdatingDate = true);
+    try {
+      final updated = _record.copyWith(eventTime: newTime);
+      await ref.read(recordDaoProvider).update(updated);
+      await ref.read(timelineProvider.notifier).refresh();
+      ref.invalidate(recentRecordsProvider);
+
+      if (mounted) {
+        setState(() => _record = updated);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '✅ 记录日期已更新为 ${newTime.year}年${newTime.month}月${newTime.day}日',
+            ),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('更新日期失败：$e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isUpdatingDate = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final r = widget.record;
+    final r = _record;
     final title = MedicalTextExtractor.buildTimelineTitle(r);
     final hasImage =
         r.rawFilePath != null && File(r.rawFilePath!).existsSync();
     final dt = r.eventTime;
+    final hasClock = dt.hour != 0 || dt.minute != 0;
     final timeStr =
-        '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
-        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+        '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}'
+        '${hasClock ? ' ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}' : ''}';
+
+    final detectedDate = MedicalTextExtractor.extractEventTime(r.content);
 
     return Scaffold(
       appBar: AppBar(
@@ -64,7 +131,9 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         actions: [
           IconButton(
             icon: Icon(
-              _isSpeaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined,
+              _isSpeaking
+                  ? Icons.stop_circle_outlined
+                  : Icons.volume_up_outlined,
               size: 28,
               color: _isSpeaking ? const Color(0xFF1A7A6E) : null,
             ),
@@ -83,18 +152,61 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                 backgroundColor: const Color(0xFFE0F2F1),
               ),
               const SizedBox(width: 10),
-              Text(
-                timeStr,
-                style: const TextStyle(fontSize: 15, color: Colors.grey),
+              Expanded(
+                child: Text(
+                  timeStr,
+                  style: const TextStyle(fontSize: 15, color: Colors.grey),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _isUpdatingDate ? null : _pickEventDate,
+                icon: const Icon(Icons.edit_calendar_outlined, size: 20),
+                label: const Text('修改日期', style: TextStyle(fontSize: 15)),
               ),
             ],
           ),
+          if (detectedDate != null &&
+              (detectedDate.year != dt.year ||
+                  detectedDate.month != dt.month ||
+                  detectedDate.day != dt.day)) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE0F2F1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.auto_awesome,
+                      size: 18, color: Color(0xFF1A7A6E)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '检测到报告日期：${detectedDate.year}年${detectedDate.month}月${detectedDate.day}日',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: Color(0xFF005046),
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _isUpdatingDate
+                        ? null
+                        : () => _updateEventTime(detectedDate),
+                    child: const Text('一键应用'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           if (hasImage) ...[
             GestureDetector(
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) => _FullScreenPhotoPage(filePath: r.rawFilePath!),
+                  builder: (_) =>
+                      _FullScreenPhotoPage(filePath: r.rawFilePath!),
                 ),
               ),
               child: ClipRRect(

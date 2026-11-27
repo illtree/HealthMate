@@ -82,6 +82,26 @@ ZXYY/CX-11-JL-27
     });
   });
 
+  group('MedicalTextExtractor.extractEventTime', () {
+    test('提取带标签的检查/报告日期与时间', () {
+      const text = 'ZXYY/CX-11-JL-27\n报告时间：2024年8月12日 14:30\n姓名：蓝玉平';
+      final dt = MedicalTextExtractor.extractEventTime(text);
+      expect(dt, equals(DateTime(2024, 8, 12, 14, 30)));
+    });
+
+    test('无标签时提取前5行独立日期', () {
+      const text = '中心医院检验科\n2025/03/05\n血常规检验报告';
+      final dt = MedicalTextExtractor.extractEventTime(text);
+      expect(dt, equals(DateTime(2025, 3, 5)));
+    });
+
+    test('忽略无效日期（如2月31日）', () {
+      const text = '检查日期：2024-02-31\n报告日期：2024-03-01';
+      final dt = MedicalTextExtractor.extractEventTime(text);
+      expect(dt, equals(DateTime(2024, 3, 1)));
+    });
+  });
+
   group('MedicalTextExtractor.buildTimelineTitle', () {
     test('拍照记录优先显示检查类型与单据编号，忽略表头姓名等噪音', () {
       final ct = HealthRecord.create(

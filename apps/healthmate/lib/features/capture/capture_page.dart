@@ -14,11 +14,6 @@ import '../../core/services/medical_text_extractor.dart';
 enum _DuplicateAction { cancel, replace, keepBoth }
 
 /// 拍照 + OCR 录入页
-///
-/// 性能设计（遵循 AGENTS.md 规范）：
-/// 1. 用户拍照后立即显示原图（< 100ms）
-/// 2. OCR 在后台异步进行，不阻塞 UI
-/// 3. OCR 完成后更新文字区域
 class CapturePage extends ConsumerStatefulWidget {
   const CapturePage({super.key});
 
@@ -31,6 +26,9 @@ class _CapturePageState extends ConsumerState<CapturePage> {
   bool _isOcrRunning = false;
   bool _isSaving = false;
   RecordType _selectedType = RecordType.report;
+  DateTime _eventTime = DateTime.now();
+  bool _isEventTimeAutoExtracted = false;
+  bool _userEditedEventTime = false;
   final _textController = TextEditingController();
 
   @override
@@ -39,13 +37,11 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     super.dispose();
   }
 
-  // ─────────────── 图片获取 ───────────────
-
   Future<void> _pickFromCamera() async {
     final picker = ImagePicker();
     final xFile = await picker.pickImage(
       source: ImageSource.camera,
-      imageQuality: 90,     // 保持高质量（医疗报告需要清晰）
+      imageQuality: 90,
       preferredCameraDevice: CameraDevice.rear,
     );
     if (xFile == null) return;
@@ -59,16 +55,16 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     await _handleImage(File(xFile.path));
   }
 
-  /// 处理图片：先显示原图，然后异步 OCR
   Future<void> _handleImage(File file) async {
-    // 步骤1：立即显示原图（用户不等待）
     setState(() {
       _imageFile = file;
       _textController.text = '';
       _isOcrRunning = true;
+      _eventTime = DateTime.now();
+      _isEventTimeAutoExtracted = false;
+      _userEditedEventTime = false;
     });
 
-    // 步骤2：后台 OCR（不阻塞 UI）
     _runOcr(file);
   }
 
@@ -80,12 +76,16 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       await recognizer.close();
 
       final text = result.text.trim();
+      final extractedTime = MedicalTextExtractor.extractEventTime(text);
 
-      // 步骤3：OCR 完成，更新文字区域
       if (mounted) {
-      setState(() {
+        setState(() {
           _isOcrRunning = false;
           _textController.text = text;
+          if (!_userEditedEventTime && extractedTime != null) {
+            _eventTime = extractedTime;
+            _isEventTimeAutoExtracted = true;
+          }
         });
       }
     } catch (e) {
@@ -103,7 +103,35 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     }
   }
 
-  // ─────────────── 保存记录 ───────────────
+  Future<void> _pickEventDate() async {
+    final now = DateTime.now();
+    final lastDate = DateTime(now.year, now.month, now.day);
+    final firstDate = DateTime(1990);
+    var initialDate =
+        DateTime(_eventTime.year, _eventTime.month, _eventTime.day);
+    if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+    if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: '选择报告/检查产生日期',
+    );
+    if (picked == null || !mounted) return;
+
+    final isToday = picked.year == now.year &&
+        picked.month == now.month &&
+        picked.day == now.day;
+    setState(() {
+      _eventTime = isToday
+          ? DateTime(picked.year, picked.month, picked.day, now.hour, now.minute)
+          : DateTime(picked.year, picked.month, picked.day);
+      _userEditedEventTime = true;
+      _isEventTimeAutoExtracted = false;
+    });
+  }
 
   Future<void> _saveRecord() async {
     final content = _textController.text.trim();
@@ -121,9 +149,9 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
       final dao = ref.read(recordDaoProvider);
 
-      // 重复检查（有识别文字时检查最近 90 天记录）
       if (content.isNotEmpty) {
-        final recent = await dao.getRecentRecords(profileId: profileId, days: 90);
+        final recent =
+            await dao.getRecentRecords(profileId: profileId, days: 90);
         final dup = DuplicateDetector.findDuplicate(content, recent);
         if (dup != null && mounted) {
           final action = await _askDuplicateAction(dup);
@@ -143,7 +171,16 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         }
       }
 
-      // 保存原图到 App 文档目录
+      DateTime finalEventTime = _eventTime;
+      if (!_userEditedEventTime &&
+          !_isEventTimeAutoExtracted &&
+          content.isNotEmpty) {
+        final fallbackTime = MedicalTextExtractor.extractEventTime(content);
+        if (fallbackTime != null) {
+          finalEventTime = fallbackTime;
+        }
+      }
+
       final savedPath = await _saveImageFile(_imageFile!);
 
       final record = HealthRecord.create(
@@ -151,11 +188,13 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         source: RecordSource.photo,
         type: _selectedType,
         content: content.isEmpty ? '（图片记录，OCR未识别到文字）' : content,
+        eventTime: finalEventTime,
         rawFilePath: savedPath,
       );
 
       await dao.insert(record);
-      ref.read(timelineProvider.notifier).prependRecord(record);
+      await ref.read(timelineProvider.notifier).refresh();
+      ref.invalidate(recentRecordsProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -184,7 +223,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
   Future<_DuplicateAction> _askDuplicateAction(DuplicateMatch match) async {
     final t = match.existing.eventTime;
-    final dateStr = '${t.month}月${t.day}日 ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    final dateStr =
+        '${t.month}月${t.day}日 ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
     final res = await showDialog<_DuplicateAction>(
       context: context,
@@ -197,12 +237,20 @@ class _CapturePageState extends ConsumerState<CapturePage> {
           children: [
             Text(
               match.reason,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Color(0xFFD32F2F)),
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFFD32F2F),
+              ),
             ),
             const SizedBox(height: 10),
             Text(
               '已有记录（$dateStr · ${match.existing.typeLabel}）：\n${match.existing.summary}',
-              style: const TextStyle(fontSize: 15, color: Colors.black87, height: 1.4),
+              style: const TextStyle(
+                fontSize: 15,
+                color: Colors.black87,
+                height: 1.4,
+              ),
             ),
             const SizedBox(height: 10),
             const Text(
@@ -240,15 +288,13 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     return dest.path;
   }
 
-  /// 从报告/医嘱文本中提取过敏史、慢性病、用药并提示一键同步到档案
   Future<void> _maybePromptSyncProfile(String content) async {
     final profile = ref.read(currentProfileProvider).valueOrNull;
     if (profile == null) return;
 
     final raw = MedicalTextExtractor.extractMedicalInfo(content);
-    final newAllergies = raw.allergies
-        .where((a) => !profile.allergies.contains(a))
-        .toList();
+    final newAllergies =
+        raw.allergies.where((a) => !profile.allergies.contains(a)).toList();
     final newConditions = raw.conditions
         .where((c) => !profile.conditions.any((e) => e.name == c.name))
         .toList();
@@ -295,7 +341,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                     children: [
                       ...newAllergies.map((a) => CheckboxListTile(
                             value: selectedAllergies.contains(a),
-                            title: Text('⚠️ 过敏原：$a', style: const TextStyle(fontSize: 17)),
+                            title: Text('⚠️ 过敏原：$a',
+                                style: const TextStyle(fontSize: 17)),
                             onChanged: (v) => setSheetState(() {
                               if (v == true) {
                                 selectedAllergies.add(a);
@@ -306,7 +353,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                           )),
                       ...newConditions.map((c) => CheckboxListTile(
                             value: selectedConditions.contains(c.name),
-                            title: Text('🩺 慢性病：${c.name}', style: const TextStyle(fontSize: 17)),
+                            title: Text('🩺 慢性病：${c.name}',
+                                style: const TextStyle(fontSize: 17)),
                             onChanged: (v) => setSheetState(() {
                               if (v == true) {
                                 selectedConditions.add(c.name);
@@ -317,9 +365,12 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                           )),
                       ...newMeds.map((m) => CheckboxListTile(
                             value: selectedMeds.contains(m.id),
-                            title: Text('💊 用药：${m.name}', style: const TextStyle(fontSize: 17)),
+                            title: Text('💊 用药：${m.name}',
+                                style: const TextStyle(fontSize: 17)),
                             subtitle: Text(
-                              [m.dosage, m.frequency].whereType<String>().join(' · '),
+                              [m.dosage, m.frequency]
+                                  .whereType<String>()
+                                  .join(' · '),
                               style: const TextStyle(fontSize: 14),
                             ),
                             onChanged: (v) => setSheetState(() {
@@ -346,7 +397,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                     Expanded(
                       child: ElevatedButton(
                         onPressed: () => Navigator.pop(ctx, true),
-                        child: const Text('同步到档案', style: TextStyle(fontSize: 18)),
+                        child:
+                            const Text('同步到档案', style: TextStyle(fontSize: 18)),
                       ),
                     ),
                   ],
@@ -390,8 +442,6 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     }
   }
 
-  // ─────────────── UI ───────────────
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -402,8 +452,11 @@ class _CapturePageState extends ConsumerState<CapturePage> {
             TextButton(
               onPressed: (_isSaving || _isOcrRunning) ? null : _saveRecord,
               child: _isSaving
-                  ? const SizedBox(width: 20, height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2))
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
                   : const Text('保存', style: TextStyle(fontSize: 18)),
             ),
         ],
@@ -418,15 +471,16 @@ class _CapturePageState extends ConsumerState<CapturePage> {
               isOcrRunning: _isOcrRunning,
               textController: _textController,
               selectedType: _selectedType,
+              eventTime: _eventTime,
+              isEventTimeAutoExtracted: _isEventTimeAutoExtracted,
               onTypeChanged: (t) => setState(() => _selectedType = t),
+              onPickDate: _pickEventDate,
               onRetake: _pickFromCamera,
               onPickGallery: _pickFromGallery,
             ),
     );
   }
 }
-
-// ─────────────── 子组件 ───────────────
 
 class _EmptyCapture extends StatelessWidget {
   final VoidCallback onCamera;
@@ -440,8 +494,8 @@ class _EmptyCapture extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.document_scanner_outlined, size: 80,
-              color: Colors.grey[400]),
+          Icon(Icons.document_scanner_outlined,
+              size: 80, color: Colors.grey[400]),
           const SizedBox(height: 24),
           const Text('拍照保存医院报告、处方、病历',
               style: TextStyle(fontSize: 20), textAlign: TextAlign.center),
@@ -476,7 +530,10 @@ class _CaptureForm extends StatelessWidget {
   final bool isOcrRunning;
   final TextEditingController textController;
   final RecordType selectedType;
+  final DateTime eventTime;
+  final bool isEventTimeAutoExtracted;
   final ValueChanged<RecordType> onTypeChanged;
+  final VoidCallback onPickDate;
   final VoidCallback onRetake;
   final VoidCallback onPickGallery;
 
@@ -492,17 +549,23 @@ class _CaptureForm extends StatelessWidget {
     required this.isOcrRunning,
     required this.textController,
     required this.selectedType,
+    required this.eventTime,
+    required this.isEventTimeAutoExtracted,
     required this.onTypeChanged,
+    required this.onPickDate,
     required this.onRetake,
     required this.onPickGallery,
   });
 
   @override
   Widget build(BuildContext context) {
+    final dateText =
+        '${eventTime.year}年${eventTime.month}月${eventTime.day}日'
+        '${(eventTime.hour != 0 || eventTime.minute != 0) ? ' ${eventTime.hour.toString().padLeft(2, '0')}:${eventTime.minute.toString().padLeft(2, '0')}' : ''}';
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // 图片预览
         ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: Image.file(imageFile, height: 220, fit: BoxFit.cover),
@@ -528,9 +591,8 @@ class _CaptureForm extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 20),
-
-        // 类型选择
-        const Text('文件类型：', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        const Text('文件类型：',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -548,15 +610,49 @@ class _CaptureForm extends StatelessWidget {
           }).toList(),
         ),
         const SizedBox(height: 20),
-
-        // OCR 结果
+        const Text('报告/检查日期：',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: onPickDate,
+          icon: const Icon(Icons.event, color: Color(0xFF1A7A6E)),
+          label: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                dateText,
+                style: const TextStyle(
+                  fontSize: 18,
+                  color: Colors.black87,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                isEventTimeAutoExtracted ? '已自动识别 · 点此修改' : '点击修改',
+                style: const TextStyle(
+                  fontSize: 14,
+                  color: Color(0xFF1A7A6E),
+                ),
+              ),
+            ],
+          ),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(double.infinity, 56),
+            alignment: Alignment.centerLeft,
+          ),
+        ),
+        const SizedBox(height: 20),
         Row(
           children: [
-            const Text('识别内容：', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const Text('识别内容：',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
             if (isOcrRunning) ...[
               const SizedBox(width: 12),
-              const SizedBox(width: 18, height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
               const SizedBox(width: 8),
               const Text('识别中...', style: TextStyle(color: Colors.grey)),
             ],
@@ -573,7 +669,7 @@ class _CaptureForm extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        const Text('提示：识别可能有误，请核对重要数字（如指标数值）',
+        const Text('提示：识别可能有误，请核对重要数字（如指标数值和报告日期）',
             style: TextStyle(fontSize: 14, color: Colors.grey)),
       ],
     );

@@ -54,7 +54,6 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
       appBar: AppBar(
         title: const Text('健康记录'),
         actions: const [
-          // 当前档案一键切换按钮
           ProfileSwitcherButton(),
         ],
       ),
@@ -112,9 +111,11 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
         title: const Text('移入回收站？'),
         content: const Text('可在设置中恢复，30天后自动清除。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false),
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
               child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
               child: const Text('确认删除', style: TextStyle(color: Colors.red))),
         ],
       ),
@@ -158,9 +159,6 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
   }
 }
 
-// ─────────── 子组件 ───────────
-
-/// 底部一体化胶囊按钮（左：键盘记一笔，右：相机拍照）
 class _DualInputPill extends StatelessWidget {
   final VoidCallback onNote;
   final VoidCallback onCamera;
@@ -178,14 +176,20 @@ class _DualInputPill extends StatelessWidget {
         children: [
           InkWell(
             onTap: onNote,
-            borderRadius: const BorderRadius.horizontal(left: Radius.circular(28)),
+            borderRadius:
+                const BorderRadius.horizontal(left: Radius.circular(28)),
             child: const Padding(
               padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               child: Row(
                 children: [
-                  Icon(Icons.keyboard_alt_outlined, color: Colors.white, size: 24),
+                  Icon(Icons.keyboard_alt_outlined,
+                      color: Colors.white, size: 24),
                   SizedBox(width: 6),
-                  Text('记一笔', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
+                  Text('记一笔',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600)),
                 ],
               ),
             ),
@@ -193,14 +197,19 @@ class _DualInputPill extends StatelessWidget {
           Container(width: 1, height: 26, color: Colors.white30),
           InkWell(
             onTap: onCamera,
-            borderRadius: const BorderRadius.horizontal(right: Radius.circular(28)),
+            borderRadius:
+                const BorderRadius.horizontal(right: Radius.circular(28)),
             child: const Padding(
               padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               child: Row(
                 children: [
                   Icon(Icons.camera_alt, color: Colors.white, size: 24),
                   SizedBox(width: 6),
-                  Text('拍照', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600)),
+                  Text('拍照',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600)),
                 ],
               ),
             ),
@@ -243,15 +252,17 @@ class _RecordCard extends StatelessWidget {
       ),
       confirmDismiss: (_) async {
         onDelete();
-        return false; // 实际删除由 onDelete 处理
+        return false;
       },
       child: Card(
         child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           leading: _SourceIcon(source: record.source),
           title: Text(
             MedicalTextExtractor.buildTimelineTitle(record),
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, height: 1.4),
+            style: const TextStyle(
+                fontSize: 18, fontWeight: FontWeight.w600, height: 1.4),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
@@ -265,20 +276,24 @@ class _RecordCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
                     color: const Color(0xFFE0F2F1),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(record.typeLabel,
-                      style: const TextStyle(fontSize: 13, color: Color(0xFF1A7A6E))),
+                      style: const TextStyle(
+                          fontSize: 13, color: Color(0xFF1A7A6E))),
                 ),
               ],
             ),
           ),
           trailing: IconButton(
             icon: Icon(
-              isSpeaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined,
+              isSpeaking
+                  ? Icons.stop_circle_outlined
+                  : Icons.volume_up_outlined,
               size: 28,
               color: isSpeaking ? const Color(0xFF1A7A6E) : null,
             ),
@@ -287,7 +302,8 @@ class _RecordCard extends StatelessWidget {
           ),
           onTap: () {
             Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => RecordDetailPage(record: record)),
+              MaterialPageRoute(
+                  builder: (_) => RecordDetailPage(record: record)),
             );
           },
         ),
@@ -298,6 +314,9 @@ class _RecordCard extends StatelessWidget {
   static String _formatDate(DateTime dt) {
     final now = DateTime.now();
     if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+      if (dt.hour == 0 && dt.minute == 0) {
+        return '今天';
+      }
       return '今天 ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
     }
     if (dt.year == now.year) {
@@ -314,14 +333,15 @@ class _SourceIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (icon, color) = switch (source) {
-      RecordSource.photo      => (Icons.camera_alt, const Color(0xFF1976D2)),
-      RecordSource.voice      => (Icons.mic,         const Color(0xFF388E3C)),
-      RecordSource.aiResponse => (Icons.smart_toy,   const Color(0xFF7B1FA2)),
-      RecordSource.text       => (Icons.edit,         const Color(0xFFF57C00)),
-      RecordSource.device     => (Icons.watch,        const Color(0xFF0097A7)),
+      RecordSource.photo => (Icons.camera_alt, const Color(0xFF1976D2)),
+      RecordSource.voice => (Icons.mic, const Color(0xFF388E3C)),
+      RecordSource.aiResponse => (Icons.smart_toy, const Color(0xFF7B1FA2)),
+      RecordSource.text => (Icons.edit, const Color(0xFFF57C00)),
+      RecordSource.device => (Icons.watch, const Color(0xFF0097A7)),
     };
     return Container(
-      width: 48, height: 48,
+      width: 48,
+      height: 48,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
@@ -344,21 +364,27 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.health_and_safety_outlined, size: 80,
-                color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.4)),
+            Icon(Icons.health_and_safety_outlined,
+                size: 80,
+                color: Theme.of(context)
+                    .colorScheme
+                    .primary
+                    .withValues(alpha: 0.4)),
             const SizedBox(height: 24),
-            Text('还没有健康记录',
-                style: Theme.of(context).textTheme.titleLarge),
+            Text('还没有健康记录', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 12),
             Text('用语音说出今天的感受\n或拍下医院报告',
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyLarge
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
                     ?.copyWith(color: const Color(0xFF555555))),
             const SizedBox(height: 40),
             ElevatedButton.icon(
               onPressed: onVoice,
               icon: const Icon(Icons.edit_note, size: 26),
-              label: const Text('记一笔（支持输入法语音）', style: TextStyle(fontSize: 19)),
+              label:
+                  const Text('记一笔（支持输入法语音）', style: TextStyle(fontSize: 19)),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1A7A6E),
                 foregroundColor: Colors.white,
@@ -394,7 +420,9 @@ class _ErrorState extends StatelessWidget {
           const SizedBox(height: 16),
           const Text('加载失败', style: TextStyle(fontSize: 20)),
           const SizedBox(height: 8),
-          Text(error, style: const TextStyle(color: Colors.grey), textAlign: TextAlign.center),
+          Text(error,
+              style: const TextStyle(color: Colors.grey),
+              textAlign: TextAlign.center),
           const SizedBox(height: 24),
           ElevatedButton(onPressed: onRetry, child: const Text('重试')),
         ],
@@ -413,7 +441,8 @@ class _LoadMoreIndicator extends StatelessWidget {
       return const Padding(
         padding: EdgeInsets.all(24),
         child: Center(
-          child: Text('已显示全部记录', style: TextStyle(color: Colors.grey, fontSize: 14)),
+          child: Text('已显示全部记录',
+              style: TextStyle(color: Colors.grey, fontSize: 14)),
         ),
       );
     }
