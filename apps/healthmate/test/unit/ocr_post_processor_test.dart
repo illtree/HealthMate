@@ -39,4 +39,45 @@ void main() {
       expect(cleaned, contains('轻度缺血性脑白质病变'));
     });
   });
+
+  group('OcrPostProcessor.stripIrrelevantReportFields', () {
+    test('去除医院抬头、姓名编号、签名和页脚废话，保留诊断、检验结果与报告时间', () {
+      const labReport = '''
+大连理工大学附属中心医院
+Central Hospital of Dalian University of Technology
+大连市中心医院 检验科报告单 门诊
+姓名:蓝玉平 病人号:HC08343363 标本类型:静脉血清 样本号:202
+性别:男 科室:神经内科(专家) 诊断:沮丧和情感淡漠 条码号:426102635654
+年龄:81岁 床号: 状态:正常 申请医生:王翠
+检验目的:PSA
+1 TPSA 总前列腺特异性抗原 4.000 ng/mL 0.000--4.000 全国HR 电化学发
+2 fPSA 游离前列腺特异性抗原 1.060 ↑ ng/mL 0.000-0.930 全国HR 电化学发
+采样时间:2026-10-26 09:27 接收时间:2026-10-26 09:36 报告时间:2026-10-26 10:19
+标本保留三天 检验者:张某 审核者:李某
+''';
+
+      final cleaned = OcrPostProcessor.stripIrrelevantReportFields(labReport);
+
+      expect(cleaned, contains('检验科报告单'));
+      expect(cleaned, contains('科室:神经内科(专家)'));
+      expect(cleaned, contains('诊断:沮丧和情感淡漠'));
+      expect(cleaned, contains('检验目的:PSA'));
+      expect(cleaned, contains('总前列腺特异性抗原 4.000 ng/mL'));
+      expect(cleaned, contains('报告时间:2026-10-26 10:19'));
+
+      expect(cleaned, isNot(contains('蓝玉平')));
+      expect(cleaned, isNot(contains('HC08343363')));
+      expect(cleaned, isNot(contains('王翠')));
+      expect(cleaned, isNot(contains('大连市中心医院')));
+      expect(cleaned, isNot(contains('Central Hospital')));
+      expect(cleaned, isNot(contains('标本保留三天')));
+      expect(cleaned, isNot(contains('接收时间')));
+      expect(cleaned, isNot(contains('全国HR')));
+
+      expect(
+        MedicalTextExtractor.extractEventTime(cleaned),
+        equals(DateTime(2026, 10, 26, 10, 19)),
+      );
+    });
+  });
 }

@@ -99,8 +99,9 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       final composed = ocrLines.isNotEmpty
           ? OcrPostProcessor.composeLines(ocrLines)
           : result.text.trim();
-      final text = OcrPostProcessor.normalizeMedicalText(composed);
-      final extractedTime = MedicalTextExtractor.extractEventTime(text);
+      final normalized = OcrPostProcessor.normalizeMedicalText(composed);
+      final extractedTime = MedicalTextExtractor.extractEventTime(normalized);
+      final text = OcrPostProcessor.stripIrrelevantReportFields(normalized);
 
       if (mounted) {
         setState(() {
@@ -193,10 +194,12 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     try {
       final rawText = await AiVisionOcrService.recognizeImage(file.path);
       final extractedTime = MedicalTextExtractor.extractEventTime(rawText);
+      final cleanedText =
+          OcrPostProcessor.stripIrrelevantReportFields(rawText);
 
       if (mounted) {
         setState(() {
-          _textController.text = rawText;
+          _textController.text = cleanedText;
           if (!_userEditedEventTime && extractedTime != null) {
             _eventTime = extractedTime;
             _isEventTimeAutoExtracted = true;
@@ -204,7 +207,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('✅ AI 精准识图完成，请核对内容与报告日期'),
+            content: Text('✅ AI 精准识图完成，已精简无关表头并保留报告时间'),
             backgroundColor: Color(0xFF1A7A6E),
           ),
         );

@@ -162,4 +162,70 @@ class OcrPostProcessor {
         .replaceAll(RegExp(r'[ \t]{2,}'), ' ');
     return text.trim();
   }
+
+  static final _noisyPairRegex = RegExp(
+    r'(?:患者姓名|姓名|性别|年龄|患者类型|病人号|门诊号|住院号|病历号|就诊号|检查号|样本号|条码号|流水号|标本编号|标本类型|床号|状态|申请医师|申请医生|送检医师|送检医生|检查技师|检验者|审核者|操作者|报告医师|设备型号|收费类别|费别)'
+    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,6}\s*[:：])).)*',
+  );
+
+  static final _secondaryTimePairRegex = RegExp(
+    r'(?:采样|接收|核收|申请|打印)\s*(?:日期|时间)'
+    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,6}\s*[:：])).)*',
+  );
+
+  static final _hospitalPhraseRegex = RegExp(
+    r'[（(]?[\u4e00-\u9fa5]{2,16}(?:附属|中心|人民|第[一二三四]|中医|妇幼|儿童|口腔|肿瘤)?(?:医院|卫生院|医学中心)[）)]?',
+  );
+
+  static final _englishHeaderRegex = RegExp(
+    r'^(?=.*(?:Hospital|University|Medical\s+Center|Municipal)).*$',
+    caseSensitive: false,
+  );
+
+  static final _footerBoilerplateRegex = RegExp(
+    r'(?:标本保留[^\s，。,；;]*|扫码看影像|仅供临床参考|本报告仅对[^\n]*负责|此报告仅对[^\n]*负责|[^\s]*检查结果互认单位|[全国辽京沪粤浙苏鲁川鄂湘闽皖赣冀晋蒙桂琼渝贵云藏陕甘青宁]{1,2}HR\b)',
+  );
+
+  /// 去除报告中的医院抬头、患者个人隐私/编号、医生签名与页脚废话，
+  /// 仅保留检查名称、科室/诊断、核心检查结果与报告时间（原图另行完整保存）。
+  static String stripIrrelevantReportFields(String rawText) {
+    if (rawText.trim().isEmpty) return rawText;
+
+    final hasPrimaryReportTime = RegExp(
+      r'(?:报告|检查|就诊|诊断)\s*(?:日期|时间)',
+    ).hasMatch(rawText);
+
+    final keptLines = <String>[];
+    for (final rawLine in rawText.split(RegExp(r'[\r\n]+'))) {
+      var line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (_englishHeaderRegex.hasMatch(line)) continue;
+      if (RegExp(r'^[A-Za-z]{2,8}/[A-Za-z0-9\-/]{3,}$').hasMatch(line)) {
+        continue;
+      }
+
+      line = line
+          .replaceAll(_noisyPairRegex, ' ')
+          .replaceAll(_hospitalPhraseRegex, ' ')
+          .replaceAll(_footerBoilerplateRegex, ' ');
+
+      if (hasPrimaryReportTime) {
+        line = line.replaceAll(_secondaryTimePairRegex, ' ');
+      }
+
+      line = line
+          .replaceAll(RegExp(r'\s+(?:门诊|住院|急诊)$'), '')
+          .replaceAll(RegExp(r'^(?:门诊|住院|急诊)$'), '')
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
+
+      if (line.isEmpty || RegExp(r'^[()（）\s·、:：\-]+$').hasMatch(line)) {
+        continue;
+      }
+      keptLines.add(line);
+    }
+
+    final result = keptLines.join('\n').trim();
+    return result.isEmpty ? rawText.trim() : result;
+  }
 }
