@@ -30,7 +30,7 @@ class HealthMateApp extends ConsumerWidget {
     };
 
     return MaterialApp(
-      title: 'HealthMate 健康伴侣',
+      title: 'HealthMate 健康助手',
       theme: AppTheme.light(),
       debugShowCheckedModeBanner: false,
       builder: (context, child) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
+import '../../core/models/health_profile.dart';
 import '../../core/models/health_record.dart';
 
 /// AI 问询页 — 生成结构化健康上下文，一键复制
@@ -19,13 +20,50 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
   bool _includeAllergies = true;
   bool _includeImplants = true;
   bool _includeRecentSymptoms = true;
+  bool _showPreview = false;
   bool _copied = false;
 
-  String _buildPrompt(String profileContext, List<HealthRecord> recentRecords) {
+  String _buildPrompt(HealthProfile profile, List<HealthRecord> recentRecords) {
     final buffer = StringBuffer();
     buffer.writeln('📋 我的健康档案（供AI参考）：');
     buffer.writeln('━' * 25);
-    buffer.writeln(profileContext);
+
+    if (_includeBasicInfo) {
+      final ageStr = profile.age != null ? '${profile.age}岁' : '年龄未知';
+      buffer.writeln('基本信息：$ageStr，血型${profile.bloodType ?? '未填写'}');
+    }
+
+    if (_includeAllergies && profile.allergies.isNotEmpty) {
+      buffer.writeln('⚠️ 过敏：${profile.allergies.join('、')}');
+    }
+
+    if (_includeImplants && profile.implants.isNotEmpty) {
+      buffer.writeln(
+        '🔩 植入设备：${profile.implants.map((e) => e.name).join('、')}',
+      );
+    }
+
+    if (profile.conditions.isNotEmpty) {
+      buffer.writeln('慢性病：${profile.conditions.map((e) => e.name).join('、')}');
+    }
+
+    if (_includeMedications) {
+      final activeMeds =
+          profile.currentMedications.where((m) => m.isActive).toList();
+      if (activeMeds.isNotEmpty) {
+        buffer.writeln('当前用药：');
+        for (final med in activeMeds) {
+          final detail = [med.dosage, med.frequency]
+              .whereType<String>()
+              .where((s) => s.trim().isNotEmpty)
+              .join(' ');
+          buffer.writeln(
+            '  · ${med.name}${detail.isNotEmpty ? '（$detail）' : ''}',
+          );
+        }
+      }
+    }
+
     if (_includeRecentSymptoms && recentRecords.isNotEmpty) {
       buffer.writeln('近${_recentDays}天记录：');
       for (final r in recentRecords.take(8)) {
@@ -33,6 +71,7 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
         buffer.writeln('  · $date ${r.typeLabel}：${r.summary}');
       }
     }
+
     buffer.writeln('━' * 25);
     buffer.writeln('我的问题是：');
     buffer.writeln();
@@ -87,13 +126,7 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
             return const Center(child: Text('请先建立健康档案'));
           }
           final recentRecords = recentAsync.valueOrNull ?? [];
-          final profileContext = profile.toAiContext(
-            recentSymptoms: _includeRecentSymptoms
-                ? recentRecords.map((r) => r.summary).toList()
-                : null,
-            recentDays: _recentDays,
-          );
-          final prompt = _buildPrompt(profileContext, recentRecords);
+          final prompt = _buildPrompt(profile, recentRecords);
 
           return ListView(
             padding: const EdgeInsets.all(16),
@@ -172,18 +205,62 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
 
               const SizedBox(height: 20),
 
-              // 预览
-              Text('预览：', style: Theme.of(context).textTheme.titleSmall),
-              const SizedBox(height: 8),
+              // 预览（默认收起，点击展开）
               Container(
-                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: Colors.grey[100],
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: Colors.grey[300]!),
                 ),
-                child: Text(prompt,
-                    style: const TextStyle(fontSize: 14, height: 1.6)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => setState(() => _showPreview = !_showPreview),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: [
+                            Text(
+                              '预览内容',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            const Spacer(),
+                            Text(
+                              _showPreview ? '收起' : '点击展开',
+                              style: const TextStyle(
+                                color: Color(0xFF1A7A6E),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              _showPreview
+                                  ? Icons.expand_less
+                                  : Icons.expand_more,
+                              color: const Color(0xFF1A7A6E),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_showPreview) ...[
+                      Divider(height: 1, color: Colors.grey[300]),
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          prompt,
+                          style: const TextStyle(fontSize: 14, height: 1.6),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
               const SizedBox(height: 20),
 

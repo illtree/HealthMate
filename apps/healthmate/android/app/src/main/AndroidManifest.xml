@@ -39,7 +39,7 @@
     </queries>
 
     <application
-        android:label="健康伴侣"
+        android:label="健康助手"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true"

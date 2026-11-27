@@ -90,7 +90,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                             size: 48, color: Colors.white),
                       ),
                       const SizedBox(height: 16),
-                      Text('健康伴侣',
+                      Text('健康助手',
                           style: Theme.of(context).textTheme.headlineMedium),
                       const SizedBox(height: 8),
                       Text('让AI真正了解您的健康状况',

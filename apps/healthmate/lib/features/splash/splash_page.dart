@@ -122,7 +122,7 @@ class _SplashPageState extends ConsumerState<SplashPage>
               ),
               const SizedBox(height: 24),
               const Text(
-                '健康伴侣',
+                '健康助手',
                 style: TextStyle(
                   fontSize: 32,
                   fontWeight: FontWeight.bold,
