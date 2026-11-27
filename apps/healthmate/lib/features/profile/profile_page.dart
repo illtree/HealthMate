@@ -5,6 +5,8 @@ import '../../core/models/health_profile.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../../shared/widgets/id_card_scan_helper.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
+import '../emergency/emergency_page.dart';
+import '../settings/reminder_page.dart';
 import '../timeline/record_detail_page.dart';
 
 /// 健康档案页（连接真实数据）
@@ -81,6 +83,43 @@ class _ProfileBody extends ConsumerWidget {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // 紧急医疗卡 & 用药提醒（与当前人物强关联，放在档案页最醒目位置）
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: _QuickFeatureCard(
+                  icon: Icons.medical_services,
+                  label: '紧急医疗卡',
+                  color: const Color(0xFFD32F2F),
+                  bgColor: const Color(0xFFFFEBEE),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const EmergencyCardPage(),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _QuickFeatureCard(
+                  icon: Icons.alarm,
+                  label: '用药提醒',
+                  color: const Color(0xFF1A7A6E),
+                  bgColor: const Color(0xFFE0F2F1),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ReminderPage(),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
         _SectionCard(
           title: '基本信息',
           icon: Icons.person,
@@ -411,6 +450,59 @@ class _ProfileBody extends ConsumerWidget {
             child: Text(confirmText),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _QuickFeatureCard extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final Color bgColor;
+  final VoidCallback onTap;
+
+  const _QuickFeatureCard({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.bgColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: bgColor,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: color.withValues(alpha: 0.25)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: color, size: 26),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

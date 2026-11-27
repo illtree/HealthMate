@@ -174,43 +174,36 @@ class _DualInputPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          InkWell(
-            onTap: onNote,
-            borderRadius:
-                const BorderRadius.horizontal(left: Radius.circular(28)),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-              child: Row(
-                children: [
-                  Icon(Icons.keyboard_alt_outlined,
-                      color: Colors.white, size: 24),
-                  SizedBox(width: 6),
-                  Text('记一笔',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600)),
-                ],
+          Tooltip(
+            message: '记一笔',
+            child: InkWell(
+              onTap: onNote,
+              borderRadius:
+                  const BorderRadius.horizontal(left: Radius.circular(28)),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                child: Icon(
+                  Icons.keyboard_alt_outlined,
+                  color: Colors.white,
+                  size: 26,
+                ),
               ),
             ),
           ),
           Container(width: 1, height: 26, color: Colors.white30),
-          InkWell(
-            onTap: onCamera,
-            borderRadius:
-                const BorderRadius.horizontal(right: Radius.circular(28)),
-            child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-              child: Row(
-                children: [
-                  Icon(Icons.camera_alt, color: Colors.white, size: 24),
-                  SizedBox(width: 6),
-                  Text('拍照',
-                      style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600)),
-                ],
+          Tooltip(
+            message: '拍照',
+            child: InkWell(
+              onTap: onCamera,
+              borderRadius:
+                  const BorderRadius.horizontal(right: Radius.circular(28)),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                child: Icon(
+                  Icons.camera_alt,
+                  color: Colors.white,
+                  size: 26,
+                ),
               ),
             ),
           ),

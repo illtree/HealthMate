@@ -8,15 +8,13 @@ import 'package:path/path.dart' as p;
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
 import '../../core/models/health_record.dart';
-import '../../core/services/ai_vision_ocr_service.dart';
 import '../../core/services/duplicate_detector.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../../core/services/ocr_post_processor.dart';
-import '../settings/settings_page.dart';
 
 enum _DuplicateAction { cancel, replace, keepBoth }
 
-/// 拍照 + OCR 录入页
+/// 拍照 + 离线 OCR 录入页
 class CapturePage extends ConsumerStatefulWidget {
   const CapturePage({super.key});
 
@@ -27,7 +25,6 @@ class CapturePage extends ConsumerStatefulWidget {
 class _CapturePageState extends ConsumerState<CapturePage> {
   File? _imageFile;
   bool _isOcrRunning = false;
-  bool _isAiOcrRunning = false;
   bool _isSaving = false;
   RecordType _selectedType = RecordType.report;
   DateTime _eventTime = DateTime.now();
@@ -120,7 +117,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('离线 OCR 识别失败，可尝试右上角“AI 精准识图”或手动输入\n$e'),
+            content: Text('离线 OCR 识别失败，可手动修改文字或保存原图\n$e'),
             backgroundColor: Colors.orange,
           ),
         );
@@ -132,97 +129,6 @@ class _CapturePageState extends ConsumerState<CapturePage> {
           if (await tmp.exists()) await tmp.delete();
         } catch (_) {}
       }
-    }
-  }
-
-  Future<void> _runAiVisionOcr() async {
-    final file = _imageFile;
-    if (file == null || _isAiOcrRunning || _isSaving) return;
-
-    var config = await AiVisionOcrService.loadConfig();
-    if (!config.hasApiKey) {
-      if (!mounted) return;
-      final goConfig = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('尚未配置 AI 接口'),
-          content: const Text(
-            '使用“AI 精准识图”需要先填写 API Key（支持智谱 GLM 免费版、通义千问等）。是否现在配置？',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('暂不'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('去配置'),
-            ),
-          ],
-        ),
-      );
-      if (goConfig != true || !mounted) return;
-      final saved = await showAiConfigDialog(context);
-      if (!saved || !mounted) return;
-      config = await AiVisionOcrService.loadConfig();
-      if (!config.hasApiKey) return;
-    }
-
-    if (!mounted) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认使用 AI 精准识图'),
-        content: Text(
-          '将把当前这张图片发送至你配置的模型（${config.model}）提取文字，不会上传你的健康档案等其他信息。\n是否继续？',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('开始识别'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _isAiOcrRunning = true);
-    try {
-      final rawText = await AiVisionOcrService.recognizeImage(file.path);
-      final extractedTime = MedicalTextExtractor.extractEventTime(rawText);
-      final cleanedText =
-          OcrPostProcessor.stripIrrelevantReportFields(rawText);
-
-      if (mounted) {
-        setState(() {
-          _textController.text = cleanedText;
-          if (!_userEditedEventTime && extractedTime != null) {
-            _eventTime = extractedTime;
-            _isEventTimeAutoExtracted = true;
-          }
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✅ AI 精准识图完成，已精简无关表头并保留报告时间'),
-            backgroundColor: Color(0xFF1A7A6E),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isAiOcrRunning = false);
     }
   }
 
@@ -573,9 +479,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         actions: [
           if (_imageFile != null)
             TextButton(
-              onPressed: (_isSaving || _isOcrRunning || _isAiOcrRunning)
-                  ? null
-                  : _saveRecord,
+              onPressed: (_isSaving || _isOcrRunning) ? null : _saveRecord,
               child: _isSaving
                   ? const SizedBox(
                       width: 20,
@@ -594,14 +498,12 @@ class _CapturePageState extends ConsumerState<CapturePage> {
           : _CaptureForm(
               imageFile: _imageFile!,
               isOcrRunning: _isOcrRunning,
-              isAiOcrRunning: _isAiOcrRunning,
               textController: _textController,
               selectedType: _selectedType,
               eventTime: _eventTime,
               isEventTimeAutoExtracted: _isEventTimeAutoExtracted,
               onTypeChanged: (t) => setState(() => _selectedType = t),
               onPickDate: _pickEventDate,
-              onAiOcr: _runAiVisionOcr,
               onRetake: _pickFromCamera,
               onPickGallery: _pickFromGallery,
             ),
@@ -655,14 +557,12 @@ class _EmptyCapture extends StatelessWidget {
 class _CaptureForm extends StatelessWidget {
   final File imageFile;
   final bool isOcrRunning;
-  final bool isAiOcrRunning;
   final TextEditingController textController;
   final RecordType selectedType;
   final DateTime eventTime;
   final bool isEventTimeAutoExtracted;
   final ValueChanged<RecordType> onTypeChanged;
   final VoidCallback onPickDate;
-  final VoidCallback onAiOcr;
   final VoidCallback onRetake;
   final VoidCallback onPickGallery;
 
@@ -676,14 +576,12 @@ class _CaptureForm extends StatelessWidget {
   const _CaptureForm({
     required this.imageFile,
     required this.isOcrRunning,
-    required this.isAiOcrRunning,
     required this.textController,
     required this.selectedType,
     required this.eventTime,
     required this.isEventTimeAutoExtracted,
     required this.onTypeChanged,
     required this.onPickDate,
-    required this.onAiOcr,
     required this.onRetake,
     required this.onPickGallery,
   });
@@ -788,22 +686,6 @@ class _CaptureForm extends StatelessWidget {
               const Text('离线识别中...',
                   style: TextStyle(fontSize: 13, color: Colors.grey)),
             ],
-            const Spacer(),
-            FilledButton.tonalIcon(
-              onPressed: (isOcrRunning || isAiOcrRunning) ? null : onAiOcr,
-              icon: isAiOcrRunning
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.auto_awesome, size: 18),
-              label: Text(isAiOcrRunning ? 'AI 识图中...' : 'AI 精准识图'),
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFE0F2F1),
-                foregroundColor: const Color(0xFF005046),
-              ),
-            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -812,12 +694,12 @@ class _CaptureForm extends StatelessWidget {
           maxLines: 8,
           style: const TextStyle(fontSize: 16),
           decoration: const InputDecoration(
-            hintText: 'OCR识别结果将显示在这里，可手动修改或点击“AI 精准识图”',
+            hintText: '离线 OCR 识别结果将显示在这里，可手动修改',
             border: OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 8),
-        const Text('提示：离线识别较快但专业词可能出错；若错字较多可点“AI 精准识图”核对',
+        const Text('提示：已自动精简表头与无关信息，完整原图也会同步保存在本地；若有个别错字可直接手动修改',
             style: TextStyle(fontSize: 14, color: Colors.grey)),
       ],
     );

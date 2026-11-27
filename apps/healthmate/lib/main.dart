@@ -30,7 +30,7 @@ class HealthMateApp extends ConsumerWidget {
     };
 
     return MaterialApp(
-      title: 'HealthMate 健康助手',
+      title: '健康助手',
       theme: AppTheme.light(),
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
@@ -92,9 +92,9 @@ class _MainShellState extends State<MainShell> {
             label: '档案',
           ),
           NavigationDestination(
-            icon: Icon(Icons.smart_toy_outlined),
-            selectedIcon: Icon(Icons.smart_toy),
-            label: '问AI',
+            icon: Icon(Icons.share_outlined),
+            selectedIcon: Icon(Icons.share),
+            label: '分享',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),

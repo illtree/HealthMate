@@ -2,11 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
-import '../../core/services/ai_vision_ocr_service.dart';
 import '../../shared/theme/app_theme.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
-import '../emergency/emergency_page.dart';
-import 'reminder_page.dart';
 
 // ─────────────────── 设置状态 Providers ───────────────────
 
@@ -30,167 +27,6 @@ class FontSizeNotifier extends StateNotifier<FontSizePreference> {
 
 /// TTS 朗读语速（0.1 ~ 1.0）
 final speechRateProvider = StateProvider<double>((ref) => 0.5);
-
-/// 弹出“AI 精准识图与 API Key”配置弹窗（可供设置页与拍照页共同调用）
-Future<bool> showAiConfigDialog(BuildContext context) async {
-  final current = await AiVisionOcrService.loadConfig();
-  if (!context.mounted) return false;
-
-  final matchedPreset = AiVisionOcrService.presets.firstWhere(
-    (p) => p.baseUrl.isNotEmpty && p.baseUrl == current.baseUrl,
-    orElse: () => AiVisionOcrService.presets.last,
-  );
-
-  String selectedPresetId = matchedPreset.id;
-  final keyCtrl = TextEditingController(text: current.apiKey);
-  final baseUrlCtrl = TextEditingController(text: current.baseUrl);
-  final modelCtrl = TextEditingController(text: current.model);
-  bool obscureKey = true;
-
-  bool? saved;
-  try {
-    saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final activePreset = AiVisionOcrService.presets.firstWhere(
-            (p) => p.id == selectedPresetId,
-            orElse: () => AiVisionOcrService.presets.first,
-          );
-          return AlertDialog(
-            title: const Text('配置 AI 接口（精准识图）'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '用于拍照页“AI 精准识图”。留空则只使用纯离线识别。',
-                    style: TextStyle(fontSize: 14, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: selectedPresetId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: '选择服务商预设',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: AiVisionOcrService.presets
-                        .map(
-                          (p) => DropdownMenuItem(
-                            value: p.id,
-                            child: Text(p.label, overflow: TextOverflow.ellipsis),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) {
-                      if (val == null) return;
-                      final next = AiVisionOcrService.presets
-                          .firstWhere((p) => p.id == val);
-                      setDialogState(() {
-                        selectedPresetId = val;
-                        if (next.baseUrl.isNotEmpty) {
-                          baseUrlCtrl.text = next.baseUrl;
-                        }
-                        if (next.defaultModel.isNotEmpty) {
-                          modelCtrl.text = next.defaultModel;
-                        }
-                      });
-                    },
-                  ),
-                  if (activePreset.hint.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      activePreset.hint,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF1A7A6E),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: keyCtrl,
-                    obscureText: obscureKey,
-                    decoration: InputDecoration(
-                      labelText: 'API Key',
-                      hintText: 'sk-... 或服务商密钥',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          obscureKey ? Icons.visibility : Icons.visibility_off,
-                        ),
-                        onPressed: () =>
-                            setDialogState(() => obscureKey = !obscureKey),
-                      ),
-                    ),
-                    style: const TextStyle(fontSize: 15),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: baseUrlCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '接口地址（Base URL）',
-                      hintText: 'https://...',
-                      border: OutlineInputBorder(),
-                    ),
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: modelCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '视觉模型名称',
-                      hintText: 'glm-4v-flash / qwen-vl-plus',
-                      border: OutlineInputBorder(),
-                    ),
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('取消'),
-              ),
-              ElevatedButton(
-                onPressed: () async {
-                  final cleanKey = keyCtrl.text.trim();
-                  await AiVisionOcrService.saveConfig(
-                    apiKey: cleanKey,
-                    baseUrl: baseUrlCtrl.text.trim(),
-                    model: modelCtrl.text.trim(),
-                  );
-                  if (ctx.mounted) {
-                    Navigator.pop(ctx, cleanKey.isNotEmpty);
-                  }
-                },
-                child: const Text('保存'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  } finally {
-    keyCtrl.dispose();
-    baseUrlCtrl.dispose();
-    modelCtrl.dispose();
-  }
-
-  if (context.mounted && saved != null) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          saved ? '✅ AI 配置已保存（加密存储）' : '已清除 API Key',
-        ),
-      ),
-    );
-  }
-  return saved == true;
-}
 
 // ─────────────────── 设置页 ───────────────────
 
@@ -288,42 +124,9 @@ class SettingsPage extends ConsumerWidget {
             ),
           ]),
 
-          // ── 快捷入口 ──
-          _Section(title: '快捷入口', children: [
-            _Tile(
-              icon: Icons.alarm,
-              title: '用药提醒',
-              subtitle: '设置每日吃药闹钟提醒',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ReminderPage()),
-              ),
-            ),
-            _Tile(
-              icon: Icons.medical_services,
-              title: '紧急医疗卡',
-              subtitle: '急救人员快速查看关键信息',
-              iconColor: Colors.red,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const EmergencyCardPage()),
-              ),
-            ),
-          ]),
-
-          // ── AI 配置 ──
-          _Section(title: 'AI 配置（可选）', children: [
-            _Tile(
-              icon: Icons.key,
-              title: 'API Key 与精准识图',
-              subtitle: '支持智谱 GLM 免费版、通义千问等（可选）',
-              onTap: () => showAiConfigDialog(context),
-            ),
-          ]),
-
           // ── 关于 ──
           _Section(title: '关于', children: [
-            const _Tile(icon: Icons.info, title: '版本', subtitle: 'v0.1.0'),
+            const _Tile(icon: Icons.info, title: '版本', subtitle: 'v0.3.0'),
             _Tile(
               icon: Icons.gavel,
               title: '免责声明',
@@ -332,7 +135,7 @@ class SettingsPage extends ConsumerWidget {
             _Tile(
               icon: Icons.code,
               title: '开源地址',
-              subtitle: 'github.com/healthmate（MIT License）',
+              subtitle: 'github.com/illtree/HealthMate（MIT License）',
               onTap: () {},
             ),
           ]),
@@ -398,9 +201,9 @@ class SettingsPage extends ConsumerWidget {
         title: const Text('免责声明'),
         content: const SingleChildScrollView(
           child: Text(
-            'HealthMate 仅作为个人健康记录工具，所有AI建议仅供参考，不构成医疗诊断或治疗建议。\n\n'
+            '健康助手仅作为个人与家庭健康记录工具，所有AI问询参考不构成医疗诊断或治疗建议。\n\n'
             '请务必遵照医生的医嘱进行治疗和用药，紧急情况请立即拨打120急救电话。\n\n'
-            '本App不收集任何个人数据，所有信息仅存储在您的设备本地，使用加密保护。\n\n'
+            '本App不设云端服务器，不收集任何个人数据，所有信息仅存储在您的设备本地并加密保护。\n\n'
             '开源协议：MIT License',
             style: TextStyle(fontSize: 16, height: 1.6),
           ),
@@ -541,7 +344,6 @@ class _Tile extends StatelessWidget {
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
-  final Color? iconColor;
 
   const _Tile({
     required this.icon,
@@ -549,14 +351,12 @@ class _Tile extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.onTap,
-    this.iconColor,
   });
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      leading:
-          Icon(icon, size: 28, color: iconColor ?? const Color(0xFF1A7A6E)),
+      leading: Icon(icon, size: 28, color: const Color(0xFF1A7A6E)),
       title: Text(title, style: const TextStyle(fontSize: 18)),
       subtitle: subtitle != null
           ? Text(subtitle!, style: const TextStyle(fontSize: 14))
