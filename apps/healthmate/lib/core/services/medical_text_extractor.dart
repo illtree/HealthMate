@@ -100,8 +100,8 @@ class MedicalTextExtractor {
 
     final labeledDateRegex = RegExp(
       r'(?:检查|报告|就诊|采样|开具|打印|申请|接诊|签发|检验|诊断)\s*(?:日期|时间)\s*[:：]?\s*'
-      r'(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?'
-      r'(?:\s+(\d{1,2})\s*[:：]\s*(\d{1,2}))?',
+      r'(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})(?:\s*日)?'
+      r'(?:[ \t]+(\d{1,2})\s*[:：]\s*(\d{1,2}))?',
     );
     for (final m in labeledDateRegex.allMatches(rawText)) {
       final parsed = _parseMatchToDateTime(m);
@@ -111,8 +111,8 @@ class MedicalTextExtractor {
     final lines = rawText.split(RegExp(r'[\r\n]+'));
     final headLines = lines.take(5).join(' ');
     final headDateRegex = RegExp(
-      r'(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})\s*日?'
-      r'(?:\s+(\d{1,2})\s*[:：]\s*(\d{1,2}))?',
+      r'(20\d{2})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})(?:\s*日)?'
+      r'(?:[ \t]+(\d{1,2})\s*[:：]\s*(\d{1,2}))?',
     );
     for (final m in headDateRegex.allMatches(headLines)) {
       final parsed = _parseMatchToDateTime(m);
