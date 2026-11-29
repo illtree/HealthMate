@@ -16,6 +16,7 @@ class ProfilePage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profileAsync = ref.watch(currentProfileProvider);
+    final gender = ref.watch(currentProfileGenderProvider).valueOrNull;
 
     return Scaffold(
       appBar: AppBar(
@@ -27,7 +28,8 @@ class ProfilePage extends ConsumerWidget {
                 ? IconButton(
                     icon: const Icon(Icons.edit),
                     tooltip: '编辑基本信息',
-                    onPressed: () => _editBasicInfo(context, ref, profile),
+                    onPressed: () =>
+                        _editBasicInfo(context, ref, profile, gender),
                   )
                 : null,
           ) ?? const SizedBox.shrink(),
@@ -52,22 +54,68 @@ class ProfilePage extends ConsumerWidget {
         ),
         data: (profile) {
           if (profile == null) {
-            return const Center(child: Text('尚未创建档案'));
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.person_outline,
+                      size: 72,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .primary
+                          .withValues(alpha: 0.45),
+                    ),
+                    const SizedBox(height: 16),
+                    Text('尚未建立健康档案',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '建立档案后可管理过敏史、慢性病、用药及急救卡；也可以到“分享 -> 分享档案”直接导入已有档案。',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 15, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 24),
+                    ElevatedButton.icon(
+                      onPressed: () => showCreateProfileDialog(context, ref),
+                      icon: const Icon(Icons.person_add_alt_1),
+                      label: const Text('新建档案', style: TextStyle(fontSize: 18)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1A7A6E),
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(200, 52),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
           }
-          return _ProfileBody(profile: profile);
+          return _ProfileBody(profile: profile, gender: gender);
         },
       ),
     );
   }
 
-  void _editBasicInfo(BuildContext context, WidgetRef ref, HealthProfile profile) {
+  void _editBasicInfo(
+    BuildContext context,
+    WidgetRef ref,
+    HealthProfile profile,
+    String? gender,
+  ) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => _BasicInfoSheet(profile: profile, ref: ref),
+      builder: (_) => _BasicInfoSheet(
+        profile: profile,
+        ref: ref,
+        initialGender: gender,
+      ),
     );
   }
 }
@@ -76,7 +124,8 @@ class ProfilePage extends ConsumerWidget {
 
 class _ProfileBody extends ConsumerWidget {
   final HealthProfile profile;
-  const _ProfileBody({required this.profile});
+  final String? gender;
+  const _ProfileBody({required this.profile, this.gender});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -125,6 +174,7 @@ class _ProfileBody extends ConsumerWidget {
           icon: Icons.person,
           children: [
             _InfoRow(label: '姓名', value: profile.name),
+            _InfoRow(label: '性别', value: gender ?? '未填写'),
             _InfoRow(
               label: '出生年月',
               value: profile.birthDate != null
@@ -513,7 +563,12 @@ class _QuickFeatureCard extends StatelessWidget {
 class _BasicInfoSheet extends StatefulWidget {
   final HealthProfile profile;
   final WidgetRef ref;
-  const _BasicInfoSheet({required this.profile, required this.ref});
+  final String? initialGender;
+  const _BasicInfoSheet({
+    required this.profile,
+    required this.ref,
+    this.initialGender,
+  });
 
   @override
   State<_BasicInfoSheet> createState() => _BasicInfoSheetState();
@@ -521,6 +576,7 @@ class _BasicInfoSheet extends StatefulWidget {
 
 class _BasicInfoSheetState extends State<_BasicInfoSheet> {
   late final TextEditingController _nameCtrl;
+  String? _gender;
   DateTime? _birthDate;
   String? _bloodType;
   bool _isScanning = false;
@@ -530,6 +586,7 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.profile.name);
+    _gender = widget.initialGender;
     _birthDate = widget.profile.birthDate;
     _bloodType = widget.profile.bloodType;
   }
@@ -547,76 +604,101 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
         left: 24, right: 24, top: 24,
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('编辑基本信息', style: Theme.of(context).textTheme.titleLarge),
-              TextButton.icon(
-                onPressed: _isScanning ? null : _scanIdCard,
-                icon: _isScanning
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.badge_outlined),
-                label: Text(
-                  _isScanning ? '识别中…' : '拍证件填写',
-                  style: const TextStyle(fontSize: 16),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('编辑基本信息',
+                      style: Theme.of(context).textTheme.titleLarge),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _nameCtrl,
-            decoration: const InputDecoration(labelText: '姓名', border: OutlineInputBorder()),
-            style: const TextStyle(fontSize: 18),
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: _pickBirthDate,
-            icon: const Icon(Icons.calendar_today),
-            label: Text(_birthDate != null
-                ? '出生日期：${_birthDate!.year}年${_birthDate!.month}月${_birthDate!.day}日'
-                : '选择出生日期'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 52),
-              textStyle: const TextStyle(fontSize: 16),
+                TextButton.icon(
+                  onPressed: _isScanning ? null : _scanIdCard,
+                  icon: _isScanning
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.badge_outlined),
+                  label: Text(
+                    _isScanning ? '识别中…' : '拍证件填写',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            value: _bloodType,
-            decoration: const InputDecoration(labelText: '血型', border: OutlineInputBorder()),
-            style: const TextStyle(fontSize: 18, color: Colors.black87),
-            items: _bloodTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-            onChanged: (v) => setState(() => _bloodType = v),
-            hint: const Text('请选择'),
-          ),
-          const SizedBox(height: 24),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('取消', style: TextStyle(fontSize: 18)),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(labelText: '姓名', border: OutlineInputBorder()),
+              style: const TextStyle(fontSize: 18),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('性别：', style: TextStyle(fontSize: 16)),
+                ...['男', '女'].map(
+                  (g) => ChoiceChip(
+                    label: Text(g, style: const TextStyle(fontSize: 16)),
+                    selected: _gender == g,
+                    onSelected: (selected) => setState(
+                      () => _gender = selected ? g : null,
+                    ),
+                  ),
                 ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: _pickBirthDate,
+              icon: const Icon(Icons.calendar_today),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(_birthDate != null
+                    ? '出生日期：${_birthDate!.year}年${_birthDate!.month}月${_birthDate!.day}日'
+                    : '选择出生日期'),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: _save,
-                  child: const Text('保存', style: TextStyle(fontSize: 18)),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 52),
+                textStyle: const TextStyle(fontSize: 16),
+              ),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: _bloodType,
+              decoration: const InputDecoration(labelText: '血型', border: OutlineInputBorder()),
+              style: const TextStyle(fontSize: 18, color: Colors.black87),
+              items: _bloodTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+              onChanged: (v) => setState(() => _bloodType = v),
+              hint: const Text('请选择'),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('取消', style: TextStyle(fontSize: 18)),
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _save,
+                    child: const Text('保存', style: TextStyle(fontSize: 18)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -629,6 +711,7 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
       _isScanning = false;
       if (parsed != null) {
         if (parsed.name != null) _nameCtrl.text = parsed.name!;
+        if (parsed.gender != null) _gender = parsed.gender;
         if (parsed.birthDate != null) _birthDate = parsed.birthDate;
       }
     });
@@ -650,7 +733,7 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
     if (picked != null) setState(() => _birthDate = picked);
   }
 
-  void _save() {
+  Future<void> _save() async {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('姓名不能为空')));
@@ -670,10 +753,11 @@ class _BasicInfoSheetState extends State<_BasicInfoSheet> {
       createdAt: widget.profile.createdAt,
       updatedAt: DateTime.now(),
     );
-    widget.ref.read(profileDaoProvider).updateProfile(updated).then((_) {
-      widget.ref.invalidate(currentProfileProvider);
-      if (mounted) Navigator.pop(context);
-    });
+    final dao = widget.ref.read(profileDaoProvider);
+    await dao.updateProfile(updated);
+    await dao.updateProfileGender(widget.profile.id, _gender);
+    invalidateProfileQueries(widget.ref);
+    if (mounted) Navigator.pop(context);
   }
 }
 
@@ -1076,7 +1160,9 @@ class _SectionCard extends StatelessWidget {
             Row(children: [
               Icon(icon, color: const Color(0xFF1A7A6E)),
               const SizedBox(width: 8),
-              Text(title, style: Theme.of(context).textTheme.titleSmall),
+              Expanded(
+                child: Text(title, style: Theme.of(context).textTheme.titleSmall),
+              ),
             ]),
             const Divider(height: 24),
             ...children,
@@ -1097,10 +1183,20 @@ class _InfoRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label, style: Theme.of(context).textTheme.bodyLarge),
-          Text(value, style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: const Color(0xFF888888))),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodyLarge
+                  ?.copyWith(color: const Color(0xFF888888)),
+            ),
+          ),
         ],
       ),
     );

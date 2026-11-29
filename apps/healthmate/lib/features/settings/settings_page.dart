@@ -70,9 +70,11 @@ class SettingsPage extends ConsumerWidget {
                       const Icon(Icons.speed,
                           color: Color(0xFF1A7A6E), size: 28),
                       const SizedBox(width: 12),
-                      Text(
-                        '朗读语速：${_rateLabel(speechRate)}',
-                        style: const TextStyle(fontSize: 18),
+                      Expanded(
+                        child: Text(
+                          '朗读语速：${_rateLabel(speechRate)}',
+                          style: const TextStyle(fontSize: 18),
+                        ),
                       ),
                     ],
                   ),
@@ -96,23 +98,21 @@ class SettingsPage extends ConsumerWidget {
               loading: () => const ListTile(title: Text('加载中…')),
               error: (e, _) => ListTile(title: Text('加载失败：$e')),
               data: (profiles) {
-                if (profiles.isEmpty) {
-                  return const _Tile(
-                    icon: Icons.person_add,
-                    title: '尚无档案',
-                    subtitle: '请先完成初始设置',
-                  );
-                }
                 return Column(
                   children: [
-                    ...profiles.map((p) => _ProfileTile(
-                          profile: p,
-                          isActive: p.id == currentProfileId,
-                          onSwitch: () => switchActiveProfile(ref, p.id),
-                          onDelete: profiles.length > 1
-                              ? () => _confirmDeleteProfile(context, ref, p)
-                              : null,
-                        )),
+                    if (profiles.isEmpty)
+                      const _Tile(
+                        icon: Icons.person_outline,
+                        title: '尚无档案',
+                        subtitle: '可点击下方“新建档案”，或到“分享”页导入档案',
+                      )
+                    else
+                      ...profiles.map((p) => _ProfileTile(
+                            profile: p,
+                            isActive: p.id == currentProfileId,
+                            onSwitch: () => switchActiveProfile(ref, p.id),
+                            onDelete: () => _confirmDeleteProfile(context, ref, p),
+                          )),
                     _Tile(
                       icon: Icons.person_add_alt_1,
                       title: '新建档案',
@@ -124,9 +124,19 @@ class SettingsPage extends ConsumerWidget {
             ),
           ]),
 
+          // ── 数据管理 ──
+          _Section(title: '数据管理', children: [
+            _Tile(
+              icon: Icons.delete_forever_outlined,
+              title: '清空所有用户数据',
+              subtitle: '删除本机全部档案、病历记录、提醒与照片',
+              onTap: () => _confirmDeleteAllData(context, ref),
+            ),
+          ]),
+
           // ── 关于 ──
           _Section(title: '关于', children: [
-            const _Tile(icon: Icons.info, title: '版本', subtitle: 'v0.3.0'),
+            const _Tile(icon: Icons.info, title: '版本', subtitle: 'v0.3.4'),
             _Tile(
               icon: Icons.gavel,
               title: '免责声明',
@@ -159,7 +169,7 @@ class SettingsPage extends ConsumerWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除档案'),
-        content: Text('确定删除「${profile.name}」的档案？\n相关健康记录不会被删除。'),
+        content: Text('确定删除「${profile.name}」的档案及其全部健康记录与提醒？\n此操作不可撤销。'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
@@ -176,18 +186,46 @@ class SettingsPage extends ConsumerWidget {
                 if (profiles.isNotEmpty) {
                   await switchActiveProfile(ref, profiles.first.id);
                 } else {
-                  ref.read(currentProfileIdProvider.notifier).state = null;
-                  ref.invalidate(currentProfileProvider);
-                  ref.invalidate(timelineProvider);
+                  await resetActiveProfile(ref);
                 }
               }
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('已删除「${profile.name}」的档案')),
+                  SnackBar(content: Text('已删除「${profile.name}」的档案与记录')),
                 );
               }
             },
             child: const Text('删除', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteAllData(BuildContext context, WidgetRef ref) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空所有用户数据'),
+        content: const Text(
+          '确定清空本机保存的所有档案、病历记录、用药提醒与记录照片？\n\n清空后无法恢复，如需备份请先到“分享 -> 分享档案”导出。',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await ref.read(profileDaoProvider).deleteAllData();
+              await resetActiveProfile(ref);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已清空所有用户数据')),
+                );
+              }
+            },
+            child: const Text('确认清空', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -201,7 +239,7 @@ class SettingsPage extends ConsumerWidget {
         title: const Text('免责声明'),
         content: const SingleChildScrollView(
           child: Text(
-            '健康助手仅作为个人与家庭健康记录工具，所有AI问询参考不构成医疗诊断或治疗建议。\n\n'
+            '健康助手仅作为个人健康记录与管理辅助工具，所有AI问询参考不构成医疗诊断或治疗建议。\n\n'
             '请务必遵照医生的医嘱进行治疗和用药，紧急情况请立即拨打120急救电话。\n\n'
             '本App不设云端服务器，不收集任何个人数据，所有信息仅存储在您的设备本地并加密保护。\n\n'
             '开源协议：MIT License',

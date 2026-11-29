@@ -16,3 +16,11 @@ apps/healthmate/pubspec.lock
 
 # Local built APKs
 releases/*.apk
+# HealthMate AGENTS.md 安全忽略项
+*.jks
+*.keystore
+key.properties
+healthy_bundle.txt
+*.apk
+build/
+.dart_tool/

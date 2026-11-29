@@ -38,12 +38,14 @@ class SharedProfileBundle {
   final int schemaVersion;
   final DateTime exportedAt;
   final HealthProfile profile;
+  final String? profileGender;
   final List<SharedRecordItem> records;
 
   const SharedProfileBundle({
     required this.schemaVersion,
     required this.exportedAt,
     required this.profile,
+    this.profileGender,
     required this.records,
   });
 
@@ -67,7 +69,7 @@ class FamilyImportResult {
   });
 }
 
-/// 家庭成员间档案与病历接力分享服务
+/// 档案与病历打包分享及本地导入重建服务
 class FamilyShareService {
   static const int currentSchemaVersion = 1;
   static const _uuid = Uuid();
@@ -76,16 +78,19 @@ class FamilyShareService {
   static Map<String, dynamic> buildBundleMap({
     required HealthProfile profile,
     required List<HealthRecord> records,
+    String? gender,
     Map<String, String>? photoBase64ByRecordId,
     DateTime? exportedAt,
   }) {
     final now = exportedAt ?? DateTime.now();
+    final cleanGender = (gender == '男' || gender == '女') ? gender : null;
     return {
       'app': 'healthmate',
       'schemaVersion': currentSchemaVersion,
       'exportedAt': now.toIso8601String(),
       'profile': {
         'name': profile.name,
+        if (cleanGender != null) 'gender': cleanGender,
         'birthDate': profile.birthDate?.toIso8601String(),
         'bloodType': profile.bloodType,
         'allergies': profile.allergies,
@@ -281,11 +286,15 @@ class FamilyShareService {
 
     final exportedAt =
         DateTime.tryParse(decoded['exportedAt']?.toString() ?? '') ?? now;
+    final rawGender = profileMap['gender']?.toString().trim();
+    final profileGender =
+        (rawGender == '男' || rawGender == '女') ? rawGender : null;
 
     return SharedProfileBundle(
       schemaVersion: (decoded['schemaVersion'] as num?)?.toInt() ?? 1,
       exportedAt: exportedAt,
       profile: profile,
+      profileGender: profileGender,
       records: records,
     );
   }
@@ -356,6 +365,7 @@ class FamilyShareService {
   static Future<File> exportProfileToFile({
     required HealthProfile profile,
     required HealthRecordDao recordDao,
+    String? gender,
     bool includePhotos = true,
   }) async {
     final records = await recordDao.exportAll(profile.id);
@@ -373,6 +383,7 @@ class FamilyShareService {
     final bundleMap = buildBundleMap(
       profile: profile,
       records: records,
+      gender: gender,
       photoBase64ByRecordId: photoMap,
     );
 
@@ -415,6 +426,12 @@ class FamilyShareService {
     if (mergeTarget != null) {
       final merged = mergeProfiles(mergeTarget, bundle.profile);
       await profileDao.updateProfile(merged);
+      if (bundle.profileGender != null) {
+        final existingGender = await profileDao.getProfileGender(merged.id);
+        if (existingGender == null) {
+          await profileDao.updateProfileGender(merged.id, bundle.profileGender);
+        }
+      }
       targetProfileId = merged.id;
       targetProfileName = merged.name;
       existingRecords = await recordDao.exportAll(merged.id);
@@ -436,6 +453,9 @@ class FamilyShareService {
         updatedAt: DateTime.now(),
       );
       await profileDao.insertProfile(created);
+      if (bundle.profileGender != null) {
+        await profileDao.updateProfileGender(created.id, bundle.profileGender);
+      }
       targetProfileId = created.id;
       targetProfileName = created.name;
     }

@@ -3,9 +3,6 @@ import '../models/health_record.dart';
 import 'database_helper.dart';
 
 /// HealthRecord 数据访问对象
-///
-/// 所有方法均为异步，sqflite 内部在独立线程执行。
-/// 时间轴查询使用分页（pageSize=20），避免一次性加载全部记录。
 class HealthRecordDao {
   static const int pageSize = 20;
 
@@ -13,7 +10,6 @@ class HealthRecordDao {
 
   // ─────────────────── 写入 ───────────────────
 
-  /// 插入新记录（单条）
   Future<String> insert(HealthRecord record) async {
     final db = await _db;
     await db.insert(
@@ -24,7 +20,6 @@ class HealthRecordDao {
     return record.id;
   }
 
-  /// 批量插入（导入时用，使用事务保证原子性）
   Future<void> insertBatch(List<HealthRecord> records) async {
     final db = await _db;
     await db.transaction((txn) async {
@@ -37,7 +32,6 @@ class HealthRecordDao {
     });
   }
 
-  /// 更新记录
   Future<void> update(HealthRecord record) async {
     final db = await _db;
     await db.update(
@@ -48,7 +42,6 @@ class HealthRecordDao {
     );
   }
 
-  /// 软删除（移入回收站，30天后由后台任务永久清除）
   Future<void> softDelete(String id) async {
     final db = await _db;
     await db.update(
@@ -62,7 +55,6 @@ class HealthRecordDao {
     );
   }
 
-  /// 恢复软删除的记录
   Future<void> restore(String id) async {
     final db = await _db;
     await db.update(
@@ -73,7 +65,6 @@ class HealthRecordDao {
     );
   }
 
-  /// 永久删除（仅用于清空回收站）
   Future<void> permanentDelete(String id) async {
     final db = await _db;
     await db.delete('health_records', where: 'id = ?', whereArgs: [id]);
@@ -81,9 +72,6 @@ class HealthRecordDao {
 
   // ─────────────────── 查询 ───────────────────
 
-  /// 时间轴分页查询（主要接口）
-  /// 按 eventTime 倒序，每页 [pageSize] 条
-  /// [page] 从 0 开始
   Future<List<HealthRecord>> getTimelinePage({
     required String profileId,
     int page = 0,
@@ -111,7 +99,6 @@ class HealthRecordDao {
     return maps.map(HealthRecord.fromMap).toList();
   }
 
-  /// 获取单条记录
   Future<HealthRecord?> getById(String id) async {
     final db = await _db;
     final maps = await db.query(
@@ -124,7 +111,6 @@ class HealthRecordDao {
     return HealthRecord.fromMap(maps.first);
   }
 
-  /// 获取最近 N 天的记录摘要（用于 AI 上下文生成）
   Future<List<HealthRecord>> getRecentRecords({
     required String profileId,
     int days = 30,
@@ -143,7 +129,38 @@ class HealthRecordDao {
     return maps.map(HealthRecord.fromMap).toList();
   }
 
-  /// 获取回收站记录
+  /// 按起止日期范围获取记录（支持 30 天 / 全部 / 自定义区间）
+  Future<List<HealthRecord>> getRecordsInRange({
+    required String profileId,
+    DateTime? start,
+    DateTime? end,
+    int limit = 50,
+  }) async {
+    final db = await _db;
+    String where = 'profile_id = ? AND is_deleted = 0';
+    final args = <dynamic>[profileId];
+
+    if (start != null) {
+      final startOfDay = DateTime(start.year, start.month, start.day);
+      where += ' AND event_time >= ?';
+      args.add(startOfDay.toIso8601String());
+    }
+    if (end != null) {
+      final endOfDay = DateTime(end.year, end.month, end.day, 23, 59, 59, 999);
+      where += ' AND event_time <= ?';
+      args.add(endOfDay.toIso8601String());
+    }
+
+    final maps = await db.query(
+      'health_records',
+      where: where,
+      whereArgs: args,
+      orderBy: 'event_time DESC',
+      limit: limit,
+    );
+    return maps.map(HealthRecord.fromMap).toList();
+  }
+
   Future<List<HealthRecord>> getDeleted(String profileId) async {
     final db = await _db;
     final maps = await db.query(
@@ -155,7 +172,6 @@ class HealthRecordDao {
     return maps.map(HealthRecord.fromMap).toList();
   }
 
-  /// 清空过期的回收站记录（软删除超过30天）
   Future<int> purgeExpiredDeleted() async {
     final db = await _db;
     final cutoff = DateTime.now()
@@ -168,7 +184,6 @@ class HealthRecordDao {
     );
   }
 
-  /// 统计记录总数（用于显示"共X条记录"）
   Future<int> countByProfile(String profileId) async {
     final db = await _db;
     final result = await db.rawQuery(
@@ -179,7 +194,6 @@ class HealthRecordDao {
     return Sqflite.firstIntValue(result) ?? 0;
   }
 
-  /// 导出当前档案全部记录（备份用）
   Future<List<HealthRecord>> exportAll(String profileId) async {
     final db = await _db;
     final maps = await db.query(

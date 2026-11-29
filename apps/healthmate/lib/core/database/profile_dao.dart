@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/health_profile.dart';
 import 'database_helper.dart';
@@ -5,16 +6,75 @@ import 'database_helper.dart';
 /// HealthProfile 及关联数据（用药、慢性病、植入设备）的数据访问对象
 class HealthProfileDao {
   Future<Database> get _db => DatabaseHelper.instance.database;
+  bool _genderColumnReady = false;
+
+  Future<void> _ensureGenderColumn(Database db) async {
+    if (_genderColumnReady) return;
+    final cols = await db.rawQuery('PRAGMA table_info(profiles)');
+    final exists = cols.any((c) => c['name'] == 'gender');
+    if (!exists) {
+      await db.execute('ALTER TABLE profiles ADD COLUMN gender TEXT');
+    }
+    _genderColumnReady = true;
+  }
+
+  static String? normalizeGender(String? raw) {
+    final value = raw?.trim();
+    if (value == '男' || value == '女') return value;
+    return null;
+  }
+
+  Future<String?> getProfileGender(String profileId) async {
+    final db = await _db;
+    await _ensureGenderColumn(db);
+    final rows = await db.query(
+      'profiles',
+      columns: ['gender'],
+      where: 'id = ?',
+      whereArgs: [profileId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return normalizeGender(rows.first['gender'] as String?);
+  }
+
+  Future<void> updateProfileGender(String profileId, String? gender) async {
+    final db = await _db;
+    await _ensureGenderColumn(db);
+    await db.update(
+      'profiles',
+      {'gender': normalizeGender(gender)},
+      where: 'id = ?',
+      whereArgs: [profileId],
+    );
+  }
+
+  Future<Map<String, String>> getAllProfileGenders() async {
+    final db = await _db;
+    await _ensureGenderColumn(db);
+    final rows = await db.query(
+      'profiles',
+      columns: ['id', 'gender'],
+      where: 'gender IS NOT NULL',
+    );
+    final result = <String, String>{};
+    for (final row in rows) {
+      final id = row['id'] as String?;
+      final g = normalizeGender(row['gender'] as String?);
+      if (id != null && g != null) {
+        result[id] = g;
+      }
+    }
+    return result;
+  }
 
   // ─────────────────── Profile CRUD ───────────────────
 
   Future<String> insertProfile(HealthProfile profile) async {
     final db = await _db;
     await db.transaction((txn) async {
-      // 插入主档案行
       await txn.insert('profiles', _profileToMap(profile),
           conflictAlgorithm: ConflictAlgorithm.replace);
-      // 插入关联数据
       await _insertAssociated(txn, profile);
     });
     return profile.id;
@@ -29,19 +89,64 @@ class HealthProfileDao {
         where: 'id = ?',
         whereArgs: [profile.id],
       );
-      // 删除旧的关联数据，重新插入（简单策略）
       await _deleteAssociated(txn, profile.id);
       await _insertAssociated(txn, profile);
     });
   }
 
+  /// 删除指定档案及其关联记录、提醒和本地照片（满足外键约束）
   Future<void> deleteProfile(String profileId) async {
     final db = await _db;
+    final photoRows = await db.query(
+      'health_records',
+      columns: ['raw_file_path'],
+      where: 'profile_id = ? AND raw_file_path IS NOT NULL',
+      whereArgs: [profileId],
+    );
     await db.transaction((txn) async {
       await _deleteAssociated(txn, profileId);
+      await txn.delete('reminders',
+          where: 'profile_id = ?', whereArgs: [profileId]);
+      await txn.delete('health_records',
+          where: 'profile_id = ?', whereArgs: [profileId]);
       await txn.delete('profiles', where: 'id = ?', whereArgs: [profileId]);
-      // 注：关联的 health_records 通过 profile_id 软删除，不级联删除
     });
+    for (final row in photoRows) {
+      final path = row['raw_file_path'] as String?;
+      if (path != null && path.isNotEmpty) {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// 清空本机全部用户数据（档案、病历记录、提醒及照片文件）
+  Future<void> deleteAllData() async {
+    final db = await _db;
+    final photoRows = await db.query(
+      'health_records',
+      columns: ['raw_file_path'],
+      where: 'raw_file_path IS NOT NULL',
+    );
+    await db.transaction((txn) async {
+      await txn.delete('reminders');
+      await txn.delete('health_records');
+      await txn.delete('medications');
+      await txn.delete('implants');
+      await txn.delete('conditions');
+      await txn.delete('profiles');
+    });
+    for (final row in photoRows) {
+      final path = row['raw_file_path'] as String?;
+      if (path != null && path.isNotEmpty) {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+    }
   }
 
   Future<HealthProfile?> getProfile(String profileId) async {
@@ -222,7 +327,6 @@ class HealthProfileDao {
     'updated_at': p.updatedAt.toIso8601String(),
   };
 
-  /// 临时UUID生成（避免循环依赖uuid包）
   static int _uuidCounter = 0;
   static String _uuid() =>
       'cond-${DateTime.now().millisecondsSinceEpoch}-${++_uuidCounter}';

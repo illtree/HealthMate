@@ -61,7 +61,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => _ErrorState(error: e.toString(), onRetry: _onRefresh),
         data: (records) => records.isEmpty
-            ? _EmptyState(onVoice: _openVoice, onCamera: _openCamera)
+            ? const _EmptyState()
             : RefreshIndicator(
                 onRefresh: _onRefresh,
                 child: ListView.builder(
@@ -92,13 +92,21 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
     );
   }
 
-  void _openVoice() {
+  Future<bool> _ensureActiveProfile() async {
+    if (ref.read(currentProfileIdProvider) != null) return true;
+    await showCreateProfileDialog(context, ref);
+    return ref.read(currentProfileIdProvider) != null;
+  }
+
+  Future<void> _openVoice() async {
+    if (!await _ensureActiveProfile() || !mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const QuickNotePage()),
     );
   }
 
-  void _openCamera() {
+  Future<void> _openCamera() async {
+    if (!await _ensureActiveProfile() || !mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const CapturePage()),
     );
@@ -123,6 +131,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
     if (confirm != true) return;
     await ref.read(recordDaoProvider).softDelete(record.id);
     ref.read(timelineProvider.notifier).removeRecord(record.id);
+    invalidateRecordQueries(ref);
   }
 
   Future<void> _speakRecord(HealthRecord record) async {
@@ -261,13 +270,15 @@ class _RecordCard extends StatelessWidget {
           ),
           subtitle: Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
                   _formatDate(record.eventTime),
                   style: const TextStyle(fontSize: 14, color: Colors.grey),
                 ),
-                const SizedBox(width: 8),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -345,9 +356,7 @@ class _SourceIcon extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  final VoidCallback onVoice;
-  final VoidCallback onCamera;
-  const _EmptyState({required this.onVoice, required this.onCamera});
+  const _EmptyState();
 
   @override
   Widget build(BuildContext context) {
@@ -366,31 +375,12 @@ class _EmptyState extends StatelessWidget {
             const SizedBox(height: 24),
             Text('还没有健康记录', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 12),
-            Text('用语音说出今天的感受\n或拍下医院报告',
+            Text('记录现在的感受\n或拍下医院报告',
                 textAlign: TextAlign.center,
                 style: Theme.of(context)
                     .textTheme
                     .bodyLarge
                     ?.copyWith(color: const Color(0xFF555555))),
-            const SizedBox(height: 40),
-            ElevatedButton.icon(
-              onPressed: onVoice,
-              icon: const Icon(Icons.edit_note, size: 26),
-              label:
-                  const Text('记一笔（支持输入法语音）', style: TextStyle(fontSize: 19)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF1A7A6E),
-                foregroundColor: Colors.white,
-                minimumSize: const Size(240, 60),
-              ),
-            ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: onCamera,
-              icon: const Icon(Icons.camera_alt, size: 24),
-              label: const Text('拍照存档', style: TextStyle(fontSize: 18)),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(240, 56)),
-            ),
           ],
         ),
       ),

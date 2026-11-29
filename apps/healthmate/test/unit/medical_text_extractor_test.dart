@@ -16,14 +16,23 @@ void main() {
 
       expect(result.name, equals('张建国'));
       expect(result.birthDate, equals(DateTime(1958, 6, 15)));
+      expect(result.gender, equals('男'));
     });
 
-    test('支持身份证号中带空格的情况', () {
+    test('支持身份证号中带空格并能按第17位偶数为女识别性别', () {
       const ocr = '姓名: 李秀英\n号码 310101 19621108 4521';
       final result = MedicalTextExtractor.parseIdCardOcr(ocr);
 
       expect(result.name, equals('李秀英'));
       expect(result.birthDate, equals(DateTime(1962, 11, 8)));
+      expect(result.gender, equals('女'));
+    });
+
+    test('无身份证号时从性别字段兜底提取', () {
+      const ocr = '姓名 王芳\n性别 女';
+      final result = MedicalTextExtractor.parseIdCardOcr(ocr);
+      expect(result.name, equals('王芳'));
+      expect(result.gender, equals('女'));
     });
 
     test('空文本返回空结果', () {
@@ -67,6 +76,22 @@ Rp:
       expect(info.conditions, isEmpty);
     });
 
+    test('过滤带引号与空格的否定慢病（如无“冠心病”史）、过敏误判及检验指标误识别为用药', () {
+      const report = '''
+既往史：无“高血压”病史，无 “ 糖尿病 ” 史，无“脑血管病”史，无 “冠心病” 史。
+家族史：父亲患冠心病。
+过敏史: 个人史: 无。既往否认对青霉素、磺胺类过敏。
+辅助检查：血红蛋白 135 g/L 130-175；总蛋白 72 g/L；头CT：多发脑梗死。高血压待排。
+''';
+      final info = MedicalTextExtractor.extractMedicalInfo(report);
+      expect(info.allergies, isEmpty);
+      expect(info.medications, isEmpty);
+      expect(info.conditions.map((c) => c.name), equals(['脑梗死']));
+      expect(info.conditions.map((c) => c.name), isNot(contains('冠心病')));
+      expect(info.conditions.map((c) => c.name), isNot(contains('高血压')));
+      expect(info.conditions.map((c) => c.name), isNot(contains('糖尿病')));
+    });
+
     test('从 CT 诊断报告中提取确诊年份和诊断意见备注', () {
       const ctReport = '''
 ZXYY/CX-11-JL-27
@@ -79,6 +104,36 @@ ZXYY/CX-11-JL-27
       expect(info.conditions.first.name, equals('脑梗死'));
       expect(info.conditions.first.diagnosedYear, equals('2024'));
       expect(info.conditions.first.notes, contains('左侧基底节区脑梗死'));
+    });
+  });
+
+  group('MedicalTextExtractor.inferRecordType', () {
+    test('即使门诊病历中包含辅助检查结果，仍能准确识别为病历', () {
+      const note = '''
+主诉: 症状1年余
+现病史: 1年前出现异常。
+体格检查: BP: 120/80mmHg
+辅助检查: 血常规 血小板计数 119; 头CT: 多发脑梗死; DR[右肩正位]
+初步诊断: 脑血管病
+''';
+      expect(
+        MedicalTextExtractor.inferRecordType(note),
+        equals(RecordType.medicalNote),
+      );
+    });
+
+    test('能识别检查报告与处方单', () {
+      const ct = '头颅CT诊断报告单\n检查日期：2026-10-26\n影像诊断：多发腔隙性脑梗死';
+      expect(
+        MedicalTextExtractor.inferRecordType(ct),
+        equals(RecordType.report),
+      );
+
+      const rx = '门诊处方笺\nRp:\n1. 阿司匹林 100mg 日1次口服';
+      expect(
+        MedicalTextExtractor.inferRecordType(rx),
+        equals(RecordType.prescription),
+      );
     });
   });
 
@@ -122,6 +177,18 @@ ZXYY/CX-11-JL-27
         content: '姓名:蓝玉平 性别:男\n血常规检验报告单',
       );
       expect(MedicalTextExtractor.buildTimelineTitle(blood), equals('血常规'));
+
+      final note = HealthRecord.create(
+        profileId: 'p1',
+        source: RecordSource.photo,
+        type: RecordType.medicalNote,
+        content:
+            '电话: 性别:男\n科 室:门神经内科 门诊病历\n住址: 工作单位:\n主诉:症状1年余\n辅助检查:血常规+血脂血糖',
+      );
+      expect(
+        MedicalTextExtractor.buildTimelineTitle(note),
+        equals('门诊病历 · 神经内科'),
+      );
     });
   });
 }

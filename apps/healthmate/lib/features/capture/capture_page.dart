@@ -27,6 +27,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
   bool _isOcrRunning = false;
   bool _isSaving = false;
   RecordType _selectedType = RecordType.report;
+  bool _userEditedType = false;
+  bool _isTypeAutoDetected = false;
   DateTime _eventTime = DateTime.now();
   bool _isEventTimeAutoExtracted = false;
   bool _userEditedEventTime = false;
@@ -60,6 +62,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       _imageFile = file;
       _textController.text = '';
       _isOcrRunning = true;
+      _userEditedType = false;
+      _isTypeAutoDetected = false;
       _eventTime = DateTime.now();
       _isEventTimeAutoExtracted = false;
       _userEditedEventTime = false;
@@ -69,35 +73,63 @@ class _CapturePageState extends ConsumerState<CapturePage> {
   }
 
   Future<void> _runOcr(File file) async {
-    String? enhancedPath;
+    final tempPaths = <String>[];
+    TextRecognizer? recognizer;
     try {
-      enhancedPath = await OcrPostProcessor.preprocessForOcr(file.path);
-      final targetPath = enhancedPath ?? file.path;
+      final tiles = await OcrPostProcessor.prepareOcrTiles(file.path);
+      tempPaths.addAll(tiles.map((t) => t.path));
 
-      final recognizer = TextRecognizer(script: TextRecognitionScript.chinese);
-      final inputImage = InputImage.fromFilePath(targetPath);
-      final result = await recognizer.processImage(inputImage);
-      await recognizer.close();
-
+      recognizer = TextRecognizer(script: TextRecognitionScript.chinese);
       final ocrLines = <OcrTextLine>[];
-      for (final block in result.blocks) {
-        for (final line in block.lines) {
-          final box = line.boundingBox;
-          ocrLines.add(OcrTextLine(
-            text: line.text,
-            left: box.left,
-            top: box.top,
-            right: box.right,
-            bottom: box.bottom,
-          ));
+      final fallbackTexts = <String>[];
+
+      if (tiles.isNotEmpty) {
+        for (final tile in tiles) {
+          final inputImage = InputImage.fromFilePath(tile.path);
+          final result = await recognizer.processImage(inputImage);
+          if (result.blocks.isEmpty && result.text.trim().isNotEmpty) {
+            fallbackTexts.add(result.text.trim());
+          }
+          for (final block in result.blocks) {
+            for (final line in block.lines) {
+              final box = line.boundingBox;
+              ocrLines.add(OcrTextLine(
+                text: line.text,
+                left: box.left,
+                top: box.top + tile.offsetY,
+                right: box.right,
+                bottom: box.bottom + tile.offsetY,
+              ));
+            }
+          }
+        }
+      } else {
+        final inputImage = InputImage.fromFilePath(file.path);
+        final result = await recognizer.processImage(inputImage);
+        if (result.blocks.isEmpty && result.text.trim().isNotEmpty) {
+          fallbackTexts.add(result.text.trim());
+        }
+        for (final block in result.blocks) {
+          for (final line in block.lines) {
+            final box = line.boundingBox;
+            ocrLines.add(OcrTextLine(
+              text: line.text,
+              left: box.left,
+              top: box.top,
+              right: box.right,
+              bottom: box.bottom,
+            ));
+          }
         }
       }
 
-      final composed = ocrLines.isNotEmpty
-          ? OcrPostProcessor.composeLines(ocrLines)
-          : result.text.trim();
+      final dedupedLines = OcrPostProcessor.deduplicateLines(ocrLines);
+      final composed = dedupedLines.isNotEmpty
+          ? OcrPostProcessor.composeLines(dedupedLines)
+          : fallbackTexts.join('\n').trim();
       final normalized = OcrPostProcessor.normalizeMedicalText(composed);
       final extractedTime = MedicalTextExtractor.extractEventTime(normalized);
+      final inferredType = MedicalTextExtractor.inferRecordType(normalized);
       final text = OcrPostProcessor.stripIrrelevantReportFields(normalized);
 
       if (mounted) {
@@ -107,6 +139,10 @@ class _CapturePageState extends ConsumerState<CapturePage> {
           if (!_userEditedEventTime && extractedTime != null) {
             _eventTime = extractedTime;
             _isEventTimeAutoExtracted = true;
+          }
+          if (!_userEditedType && normalized.isNotEmpty) {
+            _selectedType = inferredType;
+            _isTypeAutoDetected = true;
           }
         });
       }
@@ -123,9 +159,12 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         );
       }
     } finally {
-      if (enhancedPath != null) {
+      try {
+        await recognizer?.close();
+      } catch (_) {}
+      for (final path in tempPaths) {
         try {
-          final tmp = File(enhancedPath);
+          final tmp = File(path);
           if (await tmp.exists()) await tmp.delete();
         } catch (_) {}
       }
@@ -223,7 +262,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
       await dao.insert(record);
       await ref.read(timelineProvider.notifier).refresh();
-      ref.invalidate(recentRecordsProvider);
+      invalidateRecordQueries(ref);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -500,9 +539,14 @@ class _CapturePageState extends ConsumerState<CapturePage> {
               isOcrRunning: _isOcrRunning,
               textController: _textController,
               selectedType: _selectedType,
+              isTypeAutoDetected: _isTypeAutoDetected,
               eventTime: _eventTime,
               isEventTimeAutoExtracted: _isEventTimeAutoExtracted,
-              onTypeChanged: (t) => setState(() => _selectedType = t),
+              onTypeChanged: (t) => setState(() {
+                _selectedType = t;
+                _userEditedType = true;
+                _isTypeAutoDetected = false;
+              }),
               onPickDate: _pickEventDate,
               onRetake: _pickFromCamera,
               onPickGallery: _pickFromGallery,
@@ -559,6 +603,7 @@ class _CaptureForm extends StatelessWidget {
   final bool isOcrRunning;
   final TextEditingController textController;
   final RecordType selectedType;
+  final bool isTypeAutoDetected;
   final DateTime eventTime;
   final bool isEventTimeAutoExtracted;
   final ValueChanged<RecordType> onTypeChanged;
@@ -578,6 +623,7 @@ class _CaptureForm extends StatelessWidget {
     required this.isOcrRunning,
     required this.textController,
     required this.selectedType,
+    required this.isTypeAutoDetected,
     required this.eventTime,
     required this.isEventTimeAutoExtracted,
     required this.onTypeChanged,
@@ -620,8 +666,18 @@ class _CaptureForm extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 20),
-        const Text('文件类型：',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text('文件类型：',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            if (isTypeAutoDetected)
+              const Text('已自动识别',
+                  style: TextStyle(fontSize: 13, color: Color(0xFF1A7A6E))),
+          ],
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -642,50 +698,71 @@ class _CaptureForm extends StatelessWidget {
         const Text('报告/检查日期：',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
-        OutlinedButton.icon(
-          onPressed: onPickDate,
-          icon: const Icon(Icons.event, color: Color(0xFF1A7A6E)),
-          label: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                dateText,
-                style: const TextStyle(
-                  fontSize: 18,
-                  color: Colors.black87,
-                  fontWeight: FontWeight.w600,
+        InkWell(
+          onTap: onPickDate,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              border: Border.all(color: Colors.grey.shade400),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.event, color: Color(0xFF1A7A6E)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dateText,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          color: Colors.black87,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        isEventTimeAutoExtracted ? '已自动识别 · 点击修改' : '点击修改日期',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFF1A7A6E),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Text(
-                isEventTimeAutoExtracted ? '已自动识别 · 点此修改' : '点击修改',
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: Color(0xFF1A7A6E),
-                ),
-              ),
-            ],
-          ),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(double.infinity, 56),
-            alignment: Alignment.centerLeft,
+                const SizedBox(width: 8),
+                Icon(Icons.chevron_right, color: Colors.grey.shade600),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 20),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             const Text('识别内容：',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            if (isOcrRunning) ...[
-              const SizedBox(width: 8),
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
+            if (isOcrRunning)
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 6),
+                  Text('离线识别中...',
+                      style: TextStyle(fontSize: 13, color: Colors.grey)),
+                ],
               ),
-              const SizedBox(width: 6),
-              const Text('离线识别中...',
-                  style: TextStyle(fontSize: 13, color: Colors.grey)),
-            ],
           ],
         ),
         const SizedBox(height: 8),

@@ -1,13 +1,15 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_record.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../settings/settings_page.dart';
 import '../voice/voice_service.dart';
 
-/// 记录详情页（查看完整文字内容、原图、朗读、修改报告日期）
+/// 记录详情页（查看与修改正文、复制正文、原图查看与转发、朗读、修改报告日期）
 class RecordDetailPage extends ConsumerStatefulWidget {
   final HealthRecord record;
 
@@ -19,13 +21,23 @@ class RecordDetailPage extends ConsumerStatefulWidget {
 
 class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
   late HealthRecord _record;
+  late TextEditingController _contentController;
   bool _isSpeaking = false;
   bool _isUpdatingDate = false;
+  bool _isEditingContent = false;
+  bool _isSavingContent = false;
 
   @override
   void initState() {
     super.initState();
     _record = widget.record;
+    _contentController = TextEditingController(text: _record.content);
+  }
+
+  @override
+  void dispose() {
+    _contentController.dispose();
+    super.dispose();
   }
 
   Future<void> _toggleSpeak() async {
@@ -87,7 +99,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
       final updated = _record.copyWith(eventTime: newTime);
       await ref.read(recordDaoProvider).update(updated);
       await ref.read(timelineProvider.notifier).refresh();
-      ref.invalidate(recentRecordsProvider);
+      invalidateRecordQueries(ref);
 
       if (mounted) {
         setState(() => _record = updated);
@@ -108,6 +120,60 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
       }
     } finally {
       if (mounted) setState(() => _isUpdatingDate = false);
+    }
+  }
+
+  Future<void> _saveContentEdit() async {
+    if (_isSavingContent) return;
+    final trimmed = _contentController.text.trim();
+    if (trimmed.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('记录内容不能为空')),
+      );
+      return;
+    }
+
+    setState(() => _isSavingContent = true);
+    try {
+      final map = _record.toMap();
+      map['content'] = trimmed;
+      final updated = HealthRecord.fromMap(map);
+      await ref.read(recordDaoProvider).update(updated);
+      await ref.read(timelineProvider.notifier).refresh();
+      invalidateRecordQueries(ref);
+
+      if (mounted) {
+        setState(() {
+          _record = updated;
+          _isEditingContent = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('✅ 记录文字已更新'),
+            backgroundColor: Color(0xFF1A7A6E),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('保存失败：$e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingContent = false);
+    }
+  }
+
+  Future<void> _copyPlainContent() async {
+    await Clipboard.setData(ClipboardData(text: _record.content));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('✅ 已复制记录正文'),
+          backgroundColor: Color(0xFF1A7A6E),
+        ),
+      );
     }
   }
 
@@ -145,18 +211,18 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Row(
+          Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Chip(
                 label: Text(r.typeLabel, style: const TextStyle(fontSize: 14)),
                 backgroundColor: const Color(0xFFE0F2F1),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  timeStr,
-                  style: const TextStyle(fontSize: 15, color: Colors.grey),
-                ),
+              Text(
+                timeStr,
+                style: const TextStyle(fontSize: 15, color: Colors.grey),
               ),
               TextButton.icon(
                 onPressed: _isUpdatingDate ? null : _pickEventDate,
@@ -206,7 +272,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) =>
-                      _FullScreenPhotoPage(filePath: r.rawFilePath!),
+                      _FullScreenPhotoPage(filePath: r.rawFilePath!, title: title),
                 ),
               ),
               child: ClipRRect(
@@ -224,7 +290,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             const SizedBox(height: 6),
             const Center(
               child: Text(
-                '点击图片可放大查看',
+                '点击图片可放大查看或转发原图',
                 style: TextStyle(fontSize: 13, color: Colors.grey),
               ),
             ),
@@ -234,9 +300,96 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             margin: EdgeInsets.zero,
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: SelectableText(
-                r.content,
-                style: const TextStyle(fontSize: 18, height: 1.6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      const Text(
+                        '记录正文',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1A7A6E),
+                        ),
+                      ),
+                      if (!_isEditingContent)
+                        Wrap(
+                          spacing: 4,
+                          children: [
+                            TextButton.icon(
+                              onPressed: _copyPlainContent,
+                              icon: const Icon(Icons.copy_outlined, size: 18),
+                              label: const Text('复制正文', style: TextStyle(fontSize: 15)),
+                            ),
+                            TextButton.icon(
+                              onPressed: () {
+                                _contentController.text = _record.content;
+                                setState(() => _isEditingContent = true);
+                              },
+                              icon: const Icon(Icons.edit_outlined, size: 18),
+                              label: const Text('修改错字', style: TextStyle(fontSize: 15)),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (_isEditingContent) ...[
+                    TextField(
+                      controller: _contentController,
+                      maxLines: null,
+                      minLines: 7,
+                      style: const TextStyle(fontSize: 17, height: 1.5),
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        hintText: '可直接修正 OCR 错别字或补充关键数值',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: _isSavingContent
+                                ? null
+                                : () => setState(() => _isEditingContent = false),
+                            child: const Text('取消', style: TextStyle(fontSize: 16)),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: _isSavingContent ? null : _saveContentEdit,
+                            icon: _isSavingContent
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.check, size: 18),
+                            label: const Text('保存修改', style: TextStyle(fontSize: 16)),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1A7A6E),
+                              foregroundColor: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    SelectableText(
+                      r.content,
+                      style: const TextStyle(fontSize: 18, height: 1.6),
+                    ),
+                ],
               ),
             ),
           ),
@@ -249,7 +402,8 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
 
 class _FullScreenPhotoPage extends StatelessWidget {
   final String filePath;
-  const _FullScreenPhotoPage({required this.filePath});
+  final String title;
+  const _FullScreenPhotoPage({required this.filePath, required this.title});
 
   @override
   Widget build(BuildContext context) {
@@ -259,6 +413,17 @@ class _FullScreenPhotoPage extends StatelessWidget {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         title: const Text('原图查看'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.ios_share),
+            tooltip: '转发原图',
+            onPressed: () {
+              SharePlus.instance.share(
+                ShareParams(files: [XFile(filePath)], subject: title),
+              );
+            },
+          ),
+        ],
       ),
       body: Center(
         child: InteractiveViewer(

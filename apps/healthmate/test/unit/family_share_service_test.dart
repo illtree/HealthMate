@@ -37,12 +37,14 @@ void main() {
       final map = FamilyShareService.buildBundleMap(
         profile: profile,
         records: [record],
+        gender: '男',
         photoBase64ByRecordId: {record.id: 'AQID'},
       );
       final bytes = Uint8List.fromList(utf8.encode(jsonEncode(map)));
       final parsed = FamilyShareService.parseBundleBytes(bytes);
 
       expect(parsed.profile.name, equals('蓝爸'));
+      expect(parsed.profileGender, equals('男'));
       expect(parsed.profile.bloodType, equals('A+'));
       expect(parsed.profile.allergies, contains('青霉素'));
       expect(parsed.profile.conditions.first.name, equals('脑梗死'));

@@ -1,223 +1,68 @@
-# HealthMate — AGENTS.md
-# AI 协作规范与项目知识库
+# 健康助手（HealthMate）项目专属协作规范 (AGENTS.md)
 
-> 所有参与本项目的 AI Agent 必须首先阅读本文件。
-> 最后更新：2026-11-18
+> 本文件位于仓库根目录 `D:\healthy\AGENTS.md`，只记录**健康助手**项目的架构边界、构建门禁与真实踩坑沉淀。通用协作习惯由全局通用版 `AGENTS.md` 负责。
 
 ---
 
-## 项目概览
+## 一、项目定位与不可突破的边界
 
-**HealthMate** 是一款完全开源（MIT）的个人健康医疗助手 Android App。
-
-**核心定位：** 个人健康数据的本地加密存储 + AI问询上下文生成器。
-不是医疗诊断工具，不替代医生，只帮用户把散乱的健康数据整理好、方便与AI沟通。
-
-**目标用户：** 中老年人（60岁以上）及其子女。
-
-**技术栈：**
-- 框架：Flutter (Dart)
-- 平台：Android 8.0+（首先），iOS（未来）
-- 本地数据库：SQLite + SQLCipher（加密）
-- OCR：Google ML Kit Text Recognition（离线）
-- STT：Google ML Kit Speech（离线）
-- TTS：flutter_tts（系统TTS）
-- 加密：SQLCipher + Flutter Secure Storage
+1. **命名统一**：应用展示名称统一为 **健康助手**（包名/Slug：`healthmate`），禁止回退使用旧称“健康伴侣”。
+2. **纯离线与本地加密铁律**：
+   - 运行目录：`D:\healthy\apps\healthmate`（Flutter 3.27.4 / Dart 3.6.2，SQLCipher 本地加密）。
+   - 当前版本坚持 **100% 离线本地处理**，禁止擅自恢复或接入云端 AI 识图接口（`lib/core/services/ai_vision_ocr_service.dart` 已刻意删除）。
+3. **服务对象去限制**：文案与数据结构不得限制仅限“家人”使用，必须兼容本人、家人及其他照护对象。
 
 ---
 
-## 目录结构
+## 二、目录结构与交付工作台约定
 
-```
-d:\healthy\
-├── AGENTS.md                      ← 本文件，AI协作规范
-├── README.md                      ← 用户/开发者说明
-├── CHANGELOG.md                   ← 版本变更记录
-├── docs/
-│   ├── 业务逻辑链条.md             ← 数据流、状态机、防呆矩阵
-│   ├── architecture.md            ← 架构决策记录
-│   ├── data-model.md              ← 数据模型文档
-│   └── sprints/
-│       └── v0.1-sprint.md         ← 当前Sprint任务
-├── apps/
-│   └── healthmate/                ← Flutter主应用
-│       ├── pubspec.yaml
-│       ├── android/
-│       ├── lib/
-│       │   ├── main.dart
-│       │   ├── core/
-│       │   │   ├── models/        ← 数据模型（Dart类）
-│       │   │   ├── database/      ← 数据库层（DAO + Migration）
-│       │   │   ├── encryption/    ← 加密工具
-│       │   │   └── constants.dart ← 全局常量
-│       │   ├── features/
-│       │   │   ├── timeline/      ← 时间轴（主页面）
-│       │   │   ├── capture/       ← 拍照 + OCR
-│       │   │   ├── voice/         ← 语音输入输出
-│       │   │   ├── profile/       ← 健康档案（血型、慢病、用药）
-│       │   │   ├── ai_export/     ← 结构化Prompt生成 + 一键复制
-│       │   │   ├── emergency/     ← 紧急医疗卡
-│       │   │   └── settings/      ← 设置（字号、API Key、档案管理）
-│       │   └── shared/
-│       │       ├── theme/         ← 大字主题、配色
-│       │       └── widgets/       ← 公共UI组件
-│       └── test/
-│           ├── unit/
-│           ├── widget/
-│           └── integration/
-└── packages/
-    └── hm_core/                   ← 未来抽取的共享核心包
-```
+- **Git 仓库根目录**：`D:\healthy`
+- **Flutter 应用根目录**：`D:\healthy\apps\healthmate`
+- **若通过 AI Studio Web 工作台生成 `update_healthmate.ps1`（`src/data/healthmatePatch.ts`）**：
+  1. **JS 模板字符串内嵌 Dart 代码转义铁律**：
+     - Dart 字符串插值必须写 `\$`（如 `\${value}`），防止被 JS 提前求值。
+     - 非 raw Dart 字符串与拼接正则中禁止裸写 `\s` / `\d`，统一使用 Dart raw 字符串拼接（如 `RegExp(sec + r'\s*[:：]?')`）；当正则内包含单引号 `'` 时改用 `r"""..."""`。
+     - 每次修改 `healthmatePatch.ts` 后，必须先通过 `npx tsx` 校验实际导出的 Dart 代码内容与正则，再执行 `npm run build` 与 lint 检查。
+  2. **防浏览器误拦命令规则**：
+     - 给用户的 PowerShell 执行命令禁止包含 `powershell -ExecutionPolicy Bypass`，统一使用 `Unblock-File "$HOME\Downloads\update_healthmate.ps1"; & "$HOME\Downloads\update_healthmate.ps1"`，避免触发 uBlock Origin ClickFix 拦截。
 
 ---
 
-## 核心数据模型
+## 三、核心模块踩坑清单（改代码必检）
 
-### HealthRecord（所有记录的基类）
+1. **离线 OCR 预处理与纠错 (`lib/core/services/ocr_post_processor.dart`)**：
+   - 大图识别必须保留局部均光去阴影（`_buildEnhancedGrayscale`）+ 竖向重叠分块（`prepareOcrTiles`）+ 跨分块去重（`deduplicateLines`）。
+   - `deduplicateLines` 必须同时判断**纵向接近 + 横向重叠**，禁止仅按行文字或 Y 坐标误删多栏检验单同行不同列数据。
+   - `_medicalTypoMap` 替换顺序遵循**“误识标签纠偏优先于复合词条”**（例如 `上诉:` → `主诉:` 必须排在 `主诉:驾人` → `主诉:骂人` 之前）。
+   - 表头清洗需持续覆盖 `现住址 / 住址 / 工作单位 / 电话 / 性别 / 年龄 / 姓名` 及 `科\s+室` 空格归一化。
 
-```dart
-class HealthRecord {
-  final String id;           // UUID
-  final DateTime eventTime;  // 健康事件实际发生时间（用户指定或默认为录入时间）
-  final DateTime uploadTime; // 录入App的时间（系统自动）
-  final RecordSource source; // photo | voice | text | ai_response | device
-  final RecordType type;     // report | prescription | symptom | medication | ai_reply | other
-  final String profileId;    // 所属用户档案ID
-  final String? rawFilePath; // 原始文件路径（照片/音频）
-  final String content;      // 文字内容（OCR结果/STT结果/手动输入）
-  final Map<String, dynamic> structured; // 结构化提取字段
-  final List<String> tags;   // 用户标签
-}
-```
+2. **医疗结构化提取与标题生成 (`lib/core/services/medical_text_extractor.dart`)**：
+   - `extractEventTime` 必须保证**主日期标签（报告/检查/检验）优先于次日期标签（就诊/诊断/采样/打印）**。
+   - `buildTimelineTitle` 严禁回落到任意 OCR 原始首行；病历/处方优先识别主文书类型（避免门诊病历因含“辅助检查：血常规”被误标成“血常规 · 电话: 性别:男”）。
+   - 慢病/过敏/用药三处提取同步防呆：
+     - 慢病：清理引号/空格后再匹配，严控分句/句末否定词、家族史、`待排/疑似` 语境，避免“无‘冠心病’史”误提取；
+     - 过敏：禁止跨到下一个 `[字段名]:`（如 `过敏史: 个人史: 无`）；
+     - 用药：使用边界约束防止 `g/L`、`mg/L`、`ug/L`、升降箭头 `↑/↓` 及参考区间行被误判为 `g/mg` 药物剂量。
 
-### HealthProfile（用户档案）
+3. **适老化大字体 UI (`capture_page.dart` / `profile_page.dart` / `timeline_page.dart`)**：
+   - 禁止在列表行、日期选择器、底部弹窗里用无收缩的固定宽度布局；统一使用 `Expanded` / `Flexible` / `Wrap` / `FittedBox`，确保系统大字体下不裁切、不溢出。
 
-```dart
-class HealthProfile {
-  final String id;
-  final String name;         // 显示名称
-  final String? avatarPath;
-  final DateTime? birthDate;
-  final String? bloodType;   // A/B/AB/O + RH
-  final List<String> allergies;
-  final List<ChronicCondition> conditions;  // 慢性病
-  final List<Medication> currentMedications;
-  final List<MedicalImplant> implants;      // 植入设备（影响MRI等）
-  final List<EmergencyContact> emergencyContacts;
-}
-```
+4. **版本同步检查**：
+   - 每次升级补丁时，须同步核对 `pubspec.yaml`、`lib/features/settings/settings_page.dart` 展示版本号与工作台 `PATCH_VERSION` 三处一致。
+5. **记录增删改联动刷新**：
+   - 任何新增、修改正文/日期或删除记录操作后，必须同步刷新 `timelineProvider` 并调用 `invalidateRecordQueries(ref)`，保证“分享 -> 复制给 AI”页即时读取最新数据。
+6. **AI 分享文本构造 (`lib/core/services/ai_export_formatter.dart` & `ai_export_page.dart`)**：
+   - 统一由 `AiExportFormatter` 构造完整记录上下文（含基本信息性别/年龄/血型、过敏、植入设备、慢病、用药，及记录类型/完整年月日/正文），禁止在页面里手写仅含 `summary` 的截断拼接；“复制给 AI”默认近3个月且不再提供摘要截断开关；新增格式规则须同步补齐 `test/unit/ai_export_formatter_test.dart`。
+7. **档案性别安全兼容 (`profile_dao.dart`)**：
+   - 严禁盲改未纳入补丁清单的 `health_profile.dart` / `database_helper.dart`；`profiles.gender` 通过 `HealthProfileDao` 的幂等 `PRAGMA table_info` + `ALTER TABLE` 读写，保证不破坏本机 SQLCipher 数据库兼容。
 
 ---
 
-## 关键业务规则
+## 四、本地验证门禁与 Git Hygiene
 
-1. **双时间戳必填**：所有记录必须有 `eventTime` 和 `uploadTime`，缺一不可。
-2. **原始文件保留**：拍照保存原图，语音保存原始音频，不可删除（只可归档）。
-3. **来源标注**：每条记录必须标注 `source`，AI回复也是一条记录，来源为 `ai_response`。
-4. **免责声明强制**：所有AI建议展示时，必须附带免责声明文字，不可由用户关闭。
-5. **加密优先**：数据库默认加密，密钥存储在 Flutter Secure Storage。
-6. **离线优先**：核心功能（查看、录入、提醒）不依赖网络。
-
----
-
-## 核心设计优先级
-
-> **功能完整 > 数据安全 > 流畅性能**
-> 所有 AI Agent 在做技术取舍时必须遵循此顺序。
-
-### 功能完整（最高优先级）
-- 所有计划功能必须可用，不可静默裁剪
-- 任何异常（OCR失败、录音被占用、网络断开）必须有明确的用户可见提示
-- 边界情况必须处理：老人可能输入空内容、反复点击、切换到其他App再回来
-
-### 数据安全（第二优先级）
-- 数据库必须加密（SQLCipher），无论如何不能跳过
-- 所有加密/解密操作必须在后台 Isolate 执行，绝不阻塞 UI 主线程
-- AI 调用前必须脱敏（真实姓名→"用户"，不发送身份证号）
-- 文件（照片/音频）加密存储，密钥存 Android Keystore
-
-### 流畅性能（第三优先级，老年用户体验关键）
-目标设备：Android 8.0+，包括 2GB RAM 的中低端机。
-
-**强制性能规范（所有 Agent 编写代码时必须遵守）：**
-
-```dart
-// ✅ 正确：ListView.builder 懒加载
-ListView.builder(itemBuilder: (ctx, i) => RecordCard(records[i]))
-
-// ❌ 错误：一次性渲染所有子项
-ListView(children: records.map((r) => RecordCard(r)).toList())
-
-// ✅ 正确：数据库操作在 Isolate
-final records = await compute(queryRecords, profileId);
-
-// ❌ 错误：在主线程做数据库/加密
-final records = db.querySync(profileId); // 阻塞UI
-
-// ✅ 正确：能用 const 就用 const
-const SizedBox(height: 16)
-const Text('健康记录')
-
-// ✅ 正确：OCR异步，先显示图片再识别
-// 1. 立即显示原图（用户不等待）
-// 2. 后台跑 OCR
-// 3. OCR 完成后更新文字区域
-```
-
-**关键响应时间要求：**
-- 页面切换：< 100ms
-- 语音按下即录：< 50ms（提前初始化录音引擎）
-- 时间轴滚动：稳定 60fps
-- OCR 识别：后台执行，不阻塞用户操作
-
-## AI Agent 工作规范
-
-### 接手任务时必读
-1. 本文件（AGENTS.md）
-2. `docs/业务逻辑链条.md`（理解数据流）
-3. 当前 Sprint 文件（`docs/sprints/v0.1-sprint.md`）
-
-### 编码规范
-- Dart 代码遵循 `flutter analyze` 零警告
-- 所有公共方法必须有文档注释
-- 数据库操作使用 DAO 模式，不在UI层直接操作DB
-- 状态管理：使用 Riverpod（Provider的升级版）
-- 错误处理：所有异步操作必须有 try-catch，错误需要用户可见的提示
-
-### 提交规范
-```
-feat: 新功能
-fix: 修复Bug
-refactor: 重构（无功能变化）
-docs: 文档
-test: 测试
-chore: 构建/依赖
-```
-
-### 验证标准
-每次提交前必须通过：
-```bash
-flutter analyze    # 零警告
-flutter test       # 全部通过
-flutter build apk  # 构建成功
-```
-
----
-
-## 版本路线图
-
-| 版本 | 主题 | 核心功能 |
-|------|------|---------|
-| **v0.1** | 存+说 | 拍照OCR、语音输入输出、时间轴、一键复制AI Prompt、紧急医疗卡、多档案 |
-| v0.2 | 问 | App内AI对话（API Key模式）、AI回复存入时间轴 |
-| v0.3 | 比 | 多AI并行对比、就诊备忘单生成、药品扫码 |
-| v0.4 | 接 | 华为/小米健康接入、蓝牙血糖仪、WebDAV云同步 |
-| v0.5 | 离线 | 本地Whisper模型、iOS发布 |
-
----
-
-## 联系与贡献
-
-- GitHub: https://github.com/[待定]/healthmate
-- License: MIT
-- 语言: 中文优先，计划双语（中/英）
+1. **交付前四步全绿缺一不可（在 `D:\healthy\apps\healthmate` 执行）**：
+   - `flutter pub get`
+   - `flutter analyze`（必须 `No issues found!`）
+   - `flutter test`（必须 100% 通过）
+   - `flutter build apk --release`
+2. **严禁入库文件**：签名密钥（`*.jks`、`*.keystore`、`key.properties`）、本地导出文件（`healthy_bundle.txt`）、编译产物（`build/`、`*.apk`）及个人测试截图不得推送到公开 GitHub 仓库。
