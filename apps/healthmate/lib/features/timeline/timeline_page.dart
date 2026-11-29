@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
@@ -10,7 +11,9 @@ import '../voice/voice_service.dart';
 import '../capture/capture_page.dart';
 import 'record_detail_page.dart';
 
-/// 时间轴主页面（连接真实数据）
+enum _TimelineDatePreset { all, days90, year1, custom }
+
+/// 时间轴主页面（默认按时间由近到远排序，支持关键字与时间区间检索）
 class TimelinePage extends ConsumerStatefulWidget {
   const TimelinePage({super.key});
 
@@ -20,6 +23,10 @@ class TimelinePage extends ConsumerStatefulWidget {
 
 class _TimelinePageState extends ConsumerState<TimelinePage> {
   final _scrollController = ScrollController();
+  final _searchController = TextEditingController();
+  Timer? _searchDebounce;
+  _TimelineDatePreset _datePreset = _TimelineDatePreset.all;
+  DateTimeRange? _customRange;
   String? _speakingRecordId;
 
   @override
@@ -30,6 +37,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -46,9 +55,78 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
     await ref.read(timelineProvider.notifier).refresh();
   }
 
+  void _onKeywordChanged(String value) {
+    setState(() {});
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      ref.read(timelineProvider.notifier).setSearchFilters(keyword: value);
+    });
+  }
+
+  Future<void> _selectDatePreset(_TimelineDatePreset preset) async {
+    final now = DateTime.now();
+    if (preset == _TimelineDatePreset.custom) {
+      final picked = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2000),
+        lastDate: now,
+        initialDateRange: _customRange ??
+            DateTimeRange(
+              start: now.subtract(const Duration(days: 90)),
+              end: now,
+            ),
+        helpText: '选择记录时间范围',
+        saveText: '确定',
+      );
+      if (picked == null || !mounted) return;
+      setState(() {
+        _datePreset = _TimelineDatePreset.custom;
+        _customRange = picked;
+      });
+      await ref.read(timelineProvider.notifier).setSearchFilters(
+            updateDateRange: true,
+            startDate: picked.start,
+            endDate: picked.end,
+          );
+      return;
+    }
+
+    setState(() => _datePreset = preset);
+    DateTime? start;
+    DateTime? end;
+    if (preset == _TimelineDatePreset.days90) {
+      start = now.subtract(const Duration(days: 90));
+    } else if (preset == _TimelineDatePreset.year1) {
+      start = now.subtract(const Duration(days: 365));
+    }
+    await ref.read(timelineProvider.notifier).setSearchFilters(
+          updateDateRange: true,
+          startDate: start,
+          endDate: end,
+        );
+  }
+
+  Future<void> _resetSearch() async {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    setState(() {
+      _datePreset = _TimelineDatePreset.all;
+      _customRange = null;
+    });
+    await ref.read(timelineProvider.notifier).clearSearchFilters();
+  }
+
+  String _formatChipDate(DateTime d) =>
+      '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
   @override
   Widget build(BuildContext context) {
     final timelineAsync = ref.watch(timelineProvider);
+    final notifier = ref.read(timelineProvider.notifier);
+    final hasSearch = notifier.hasActiveSearch ||
+        _searchController.text.trim().isNotEmpty ||
+        _datePreset != _TimelineDatePreset.all;
 
     return Scaffold(
       appBar: AppBar(
@@ -57,37 +135,137 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
           ProfileSwitcherButton(),
         ],
       ),
-      body: timelineAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => _ErrorState(error: e.toString(), onRetry: _onRefresh),
-        data: (records) => records.isEmpty
-            ? const _EmptyState()
-            : RefreshIndicator(
-                onRefresh: _onRefresh,
-                child: ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.only(bottom: 88),
-                  itemCount: records.length + 1,
-                  itemBuilder: (ctx, i) {
-                    if (i == records.length) {
-                      return _LoadMoreIndicator(
-                        hasMore: ref.read(timelineProvider.notifier).hasMore,
-                      );
-                    }
-                    final record = records[i];
-                    return _RecordCard(
-                      record: record,
-                      isSpeaking: _speakingRecordId == record.id,
-                      onDelete: () => _deleteRecord(record),
-                      onSpeak: () => _speakRecord(record),
-                    );
-                  },
-                ),
-              ),
+      body: Column(
+        children: [
+          _buildSearchBar(),
+          Expanded(
+            child: timelineAsync.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) =>
+                  _ErrorState(error: e.toString(), onRetry: _onRefresh),
+              data: (records) => records.isEmpty
+                  ? (hasSearch
+                      ? _NoSearchMatchState(onReset: _resetSearch)
+                      : const _EmptyState())
+                  : RefreshIndicator(
+                      onRefresh: _onRefresh,
+                      child: ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.only(bottom: 88),
+                        itemCount: records.length + 1,
+                        itemBuilder: (ctx, i) {
+                          if (i == records.length) {
+                            return _LoadMoreIndicator(
+                              hasMore: notifier.hasMore,
+                            );
+                          }
+                          final record = records[i];
+                          return _RecordCard(
+                            record: record,
+                            isSpeaking: _speakingRecordId == record.id,
+                            onDelete: () => _deleteRecord(record),
+                            onSpeak: () => _speakRecord(record),
+                          );
+                        },
+                      ),
+                    ),
+            ),
+          ),
+        ],
       ),
       floatingActionButton: _DualInputPill(
         onNote: _openVoice,
         onCamera: _openCamera,
+      ),
+    );
+  }
+
+  Widget _buildSearchBar() {
+    final customLabel =
+        (_datePreset == _TimelineDatePreset.custom && _customRange != null)
+            ? '${_formatChipDate(_customRange!.start)}~${_formatChipDate(_customRange!.end)}'
+            : '按日期';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor,
+        border: Border(
+          bottom: BorderSide(color: Colors.grey.shade200),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _searchController,
+            onChanged: _onKeywordChanged,
+            textInputAction: TextInputAction.search,
+            style: const TextStyle(fontSize: 16),
+            decoration: InputDecoration(
+              hintText: '搜索关键字（诊断、病历、药名、类型）',
+              hintStyle: TextStyle(fontSize: 15, color: Colors.grey[600]),
+              prefixIcon: const Icon(Icons.search, color: Color(0xFF1A7A6E)),
+              suffixIcon: _searchController.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear),
+                      tooltip: '清空搜索',
+                      onPressed: () {
+                        _searchDebounce?.cancel();
+                        _searchController.clear();
+                        setState(() {});
+                        ref
+                            .read(timelineProvider.notifier)
+                            .setSearchFilters(keyword: '');
+                      },
+                    )
+                  : null,
+              isDense: true,
+              filled: true,
+              fillColor: Colors.grey.shade100,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('全部时间'),
+                  selected: _datePreset == _TimelineDatePreset.all,
+                  onSelected: (_) =>
+                      _selectDatePreset(_TimelineDatePreset.all),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('近3个月'),
+                  selected: _datePreset == _TimelineDatePreset.days90,
+                  onSelected: (_) =>
+                      _selectDatePreset(_TimelineDatePreset.days90),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('近1年'),
+                  selected: _datePreset == _TimelineDatePreset.year1,
+                  onSelected: (_) =>
+                      _selectDatePreset(_TimelineDatePreset.year1),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: Text(customLabel),
+                  selected: _datePreset == _TimelineDatePreset.custom,
+                  onSelected: (_) =>
+                      _selectDatePreset(_TimelineDatePreset.custom),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -351,6 +529,41 @@ class _SourceIcon extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Icon(icon, color: color, size: 26),
+    );
+  }
+}
+
+class _NoSearchMatchState extends StatelessWidget {
+  final VoidCallback onReset;
+  const _NoSearchMatchState({required this.onReset});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.search_off_outlined,
+                size: 68, color: Colors.grey.shade400),
+            const SizedBox(height: 16),
+            Text('未找到匹配的记录', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            const Text(
+              '可换个关键字，或把时间范围改为「全部时间」再试试',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 15, color: Colors.grey),
+            ),
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              onPressed: onReset,
+              icon: const Icon(Icons.refresh),
+              label: const Text('重置检索条件', style: TextStyle(fontSize: 16)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

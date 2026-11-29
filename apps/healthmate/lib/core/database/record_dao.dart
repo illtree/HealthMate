@@ -76,15 +76,60 @@ class HealthRecordDao {
     required String profileId,
     int page = 0,
     RecordType? filterType,
+    String? keyword,
+    DateTime? startDate,
+    DateTime? endDate,
   }) async {
     final db = await _db;
 
     String where = 'profile_id = ? AND is_deleted = 0';
-    List<dynamic> args = [profileId];
+    final args = <dynamic>[profileId];
 
     if (filterType != null) {
       where += ' AND type = ?';
       args.add(filterType.name);
+    }
+
+    final cleanKw = keyword?.trim();
+    if (cleanKw != null && cleanKw.isNotEmpty) {
+      final matchedTypes = <String>[];
+      final lowerKw = cleanKw.toLowerCase();
+      const typeKeywords = {
+        RecordType.medicalNote: '病历就诊门诊',
+        RecordType.report: '检查检验报告',
+        RecordType.prescription: '处方用药',
+        RecordType.aiReply: 'ai建议回复',
+        RecordType.other: '其他',
+      };
+      for (final t in RecordType.values) {
+        final label = typeKeywords[t] ?? '';
+        if (label.contains(lowerKw) || t.name.toLowerCase().contains(lowerKw)) {
+          matchedTypes.add(t.name);
+        }
+      }
+      if (matchedTypes.isNotEmpty) {
+        final placeholders = List.filled(matchedTypes.length, '?').join(', ');
+        where += ' AND (content LIKE ? OR type IN ($placeholders))';
+        args.add('%$cleanKw%');
+        args.addAll(matchedTypes);
+      } else {
+        where += ' AND content LIKE ?';
+        args.add('%$cleanKw%');
+      }
+    }
+
+    if (startDate != null) {
+      final startOfDay =
+          DateTime(startDate.year, startDate.month, startDate.day);
+      where += ' AND event_time >= ?';
+      args.add(startOfDay.toIso8601String());
+    }
+
+    if (endDate != null) {
+      final endOfDay =
+          DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59, 999);
+      where += ' AND event_time <= ?';
+      args.add(endOfDay.toIso8601String());
     }
 
     final maps = await db.query(

@@ -239,17 +239,41 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
             orElse: () => null,
           );
 
-      final choice = await _showImportConfirmDialog(bundle, sameNameTarget);
-      if (choice == null || !mounted) return;
+      ProfileDiffSummary? diffSummary;
+      if (sameNameTarget != null) {
+        final localGender = await ref
+            .read(profileDaoProvider)
+            .getProfileGender(sameNameTarget.id);
+        final existingRecords = await ref
+            .read(recordDaoProvider)
+            .exportAll(sameNameTarget.id);
+        if (!mounted) return;
+        diffSummary = FamilyShareService.analyzeMergeDiff(
+          local: sameNameTarget,
+          localGender: localGender,
+          existingRecords: existingRecords,
+          bundle: bundle,
+        );
+      }
+
+      final decision = await _showImportConfirmDialog(
+        bundle,
+        sameNameTarget,
+        diffSummary,
+      );
+      if (decision == null || !mounted) return;
 
       final result = await FamilyShareService.importBundleToDatabase(
         bundle: bundle,
         profileDao: ref.read(profileDaoProvider),
         recordDao: ref.read(recordDaoProvider),
-        mergeTarget: choice == _ImportMode.merge ? sameNameTarget : null,
-        customNewName: (choice == _ImportMode.createNew && sameNameTarget != null)
-            ? '${bundle.profile.name}（导入）'
-            : null,
+        mergeTarget:
+            decision.mode == _ImportMode.merge ? sameNameTarget : null,
+        conflictStrategy: decision.strategy,
+        customNewName:
+            (decision.mode == _ImportMode.createNew && sameNameTarget != null)
+                ? '${bundle.profile.name}（导入）'
+                : null,
       );
 
       invalidateProfileQueries(ref);
@@ -281,58 +305,131 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
     }
   }
 
-  Future<_ImportMode?> _showImportConfirmDialog(
+  Future<_ImportDecision?> _showImportConfirmDialog(
     SharedProfileBundle bundle,
     HealthProfile? sameNameTarget,
+    ProfileDiffSummary? diff,
   ) {
     final p = bundle.profile;
-    return showDialog<_ImportMode>(
+    var strategy = ProfileConflictStrategy.keepLocal;
+    return showDialog<_ImportDecision>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认导入档案'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('档案名称：${p.name}',
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            Text(
-              '• 慢性病：${p.conditions.length} 项\n'
-              '• 当前用药：${p.currentMedications.length} 项\n'
-              '• 过敏史：${p.allergies.length} 项 / 植入设备：${p.implants.length} 项\n'
-              '• 健康记录：${bundle.records.length} 条（含 ${bundle.photoCount} 张照片）',
-              style: const TextStyle(fontSize: 15, height: 1.5),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('确认导入档案'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '档案名称：${p.name}',
+                  style: const TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '• 慢性病：${p.conditions.length} 项\n'
+                  '• 当前用药：${p.currentMedications.length} 项\n'
+                  '• 过敏史：${p.allergies.length} 项 / 植入设备：${p.implants.length} 项\n'
+                  '• 健康记录：${bundle.records.length} 条（含 ${bundle.photoCount} 张照片）',
+                  style: const TextStyle(fontSize: 15, height: 1.5),
+                ),
+                if (sameNameTarget != null && diff != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF8E1),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFFE082)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '检测到本机已有同名档案「${sameNameTarget.name}」：',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF795548),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '• 新增记录 ${diff.newRecordsCount} 条（自动跳过 ${diff.duplicateRecordsCount} 条相同记录）'
+                          '${diff.basicDiffs.isNotEmpty ? '\n• ${diff.basicDiffs.join('；')}' : ''}'
+                          '${diff.updatedMedicationsCount > 0 ? '\n• 有 ${diff.updatedMedicationsCount} 项同名用药剂量或状态不同' : ''}'
+                          '${diff.updatedConditionsCount > 0 ? '\n• 有 ${diff.updatedConditionsCount} 项同名慢病备注不同' : ''}'
+                          '\n• 病历记录均只增不删，不会丢失旧记录',
+                          style: const TextStyle(
+                              fontSize: 13, height: 1.45, color: Color(0xFF5D4037)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (diff.hasConflicts) ...[
+                    const SizedBox(height: 10),
+                    const Text(
+                      '合并遇到不同内容时：',
+                      style:
+                          TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    RadioListTile<ProfileConflictStrategy>(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: ProfileConflictStrategy.keepLocal,
+                      groupValue: strategy,
+                      onChanged: (v) =>
+                          setDialogState(() => strategy = v!),
+                      title: const Text('保留本机为主（仅补充缺失项）',
+                          style: TextStyle(fontSize: 14)),
+                    ),
+                    RadioListTile<ProfileConflictStrategy>(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: ProfileConflictStrategy.overwriteWithIncoming,
+                      groupValue: strategy,
+                      onChanged: (v) =>
+                          setDialogState(() => strategy = v!),
+                      title: const Text('以收到档案更新同名差异项',
+                          style: TextStyle(fontSize: 14)),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
             ),
             if (sameNameTarget != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                '检测到本机已有「${sameNameTarget.name}」档案：可选择直接合并增量更新，或单独新建一份档案。',
-                style: const TextStyle(fontSize: 14, color: Color(0xFF1A7A6E)),
+              OutlinedButton(
+                onPressed: () => Navigator.pop(
+                  ctx,
+                  _ImportDecision(_ImportMode.createNew, strategy),
+                ),
+                child: const Text('新建独立档案'),
               ),
-            ],
+              ElevatedButton(
+                onPressed: () => Navigator.pop(
+                  ctx,
+                  _ImportDecision(_ImportMode.merge, strategy),
+                ),
+                child: const Text('合并到现有档案'),
+              ),
+            ] else
+              ElevatedButton(
+                onPressed: () => Navigator.pop(
+                  ctx,
+                  _ImportDecision(_ImportMode.createNew, strategy),
+                ),
+                child: const Text('导入到本机'),
+              ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          if (sameNameTarget != null) ...[
-            OutlinedButton(
-              onPressed: () => Navigator.pop(ctx, _ImportMode.createNew),
-              child: const Text('新建独立档案'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, _ImportMode.merge),
-              child: const Text('合并到现有档案'),
-            ),
-          ] else
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, _ImportMode.createNew),
-              child: const Text('导入到本机'),
-            ),
-        ],
       ),
     );
   }
@@ -777,3 +874,9 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
 }
 
 enum _ImportMode { createNew, merge }
+
+class _ImportDecision {
+  final _ImportMode mode;
+  final ProfileConflictStrategy strategy;
+  const _ImportDecision(this.mode, this.strategy);
+}

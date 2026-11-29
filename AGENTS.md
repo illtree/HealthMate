@@ -52,9 +52,12 @@
 5. **记录增删改联动刷新**：
    - 任何新增、修改正文/日期或删除记录操作后，必须同步刷新 `timelineProvider` 并调用 `invalidateRecordQueries(ref)`，保证“分享 -> 复制给 AI”页即时读取最新数据。
 6. **AI 分享文本构造 (`lib/core/services/ai_export_formatter.dart` & `ai_export_page.dart`)**：
-   - 统一由 `AiExportFormatter` 构造完整记录上下文（含基本信息性别/年龄/血型、过敏、植入设备、慢病、用药，及记录类型/完整年月日/正文），禁止在页面里手写仅含 `summary` 的截断拼接；“复制给 AI”默认近3个月且不再提供摘要截断开关；新增格式规则须同步补齐 `test/unit/ai_export_formatter_test.dart`。
-7. **档案性别安全兼容 (`profile_dao.dart`)**：
+   - 统一由 `AiExportFormatter` 构造完整记录上下文（含基本信息性别/年龄/血型、过敏、植入设备、慢病、用药，及记录类型/完整年月日/正文），禁止在页面里手写仅含 `summary` 的截断拼接；“复制给 AI”默认近3个月且不再提供摘要截断开关；导出拍照记录正文前须先经过 `OcrPostProcessor.stripIrrelevantReportFields` 二次去噪，且不再追加“原始拍照记录”提示语；新增格式规则须同步补齐 `test/unit/ai_export_formatter_test.dart`。
+7. **档案性别安全兼容与同名合并 (`profile_dao.dart` & `family_share_service.dart`)**：
    - 严禁盲改未纳入补丁清单的 `health_profile.dart` / `database_helper.dart`；`profiles.gender` 通过 `HealthProfileDao` 的幂等 `PRAGMA table_info` + `ALTER TABLE` 读写，保证不破坏本机 SQLCipher 数据库兼容。
+   - 导入同名档案时须先展示差异摘要（基础字段、用药/慢病差异、新增与去重记录数）并支持“保留本机”或“覆盖同名差异项”，病历记录始终只增不删。
+8. **时间轴检索 SQL 列安全边界 (`record_dao.dart`)**：
+   - `health_records` 条件过滤仅允许引用已确认存在的列（`profile_id`、`is_deleted`、`type`、`content`、`event_time`），严禁猜测未补丁表的序列化列名。
 
 ---
 

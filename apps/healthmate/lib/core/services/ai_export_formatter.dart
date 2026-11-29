@@ -1,9 +1,17 @@
 import 'dart:io';
 import '../models/health_profile.dart';
 import '../models/health_record.dart';
+import 'ocr_post_processor.dart';
 
 /// AI 问诊上下文格式化工具（纯 Dart 逻辑，便于单元测试回归）
 class AiExportFormatter {
+  static String _cleanRecordContent(HealthRecord record) {
+    if (record.source == RecordSource.photo) {
+      return OcrPostProcessor.stripIrrelevantReportFields(record.content);
+    }
+    return record.content;
+  }
+
   static String buildFullPrompt({
     required HealthProfile profile,
     required List<HealthRecord> records,
@@ -67,21 +75,17 @@ class AiExportFormatter {
       buffer.writeln(rangeHeading);
       final limit = maxRecords ?? 20;
       final selected = records.take(limit).toList();
-      var photoCount = 0;
 
       for (final r in selected) {
         final dt = r.eventTime;
         final date =
             '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
-        if ((r.rawFilePath ?? '').trim().isNotEmpty) {
-          photoCount++;
-        }
         if (!includeFullContent) {
           buffer.writeln('  · $date ${r.typeLabel}：${r.summary}');
           continue;
         }
 
-        final normalized = r.content
+        final normalized = _cleanRecordContent(r)
             .replaceAll('\r\n', '\n')
             .replaceAll(RegExp(r'\n{3,}'), '\n\n')
             .trim();
@@ -95,12 +99,6 @@ class AiExportFormatter {
         } else {
           buffer.writeln('  · $date ${r.typeLabel}：$body');
         }
-      }
-
-      if (photoCount > 0) {
-        buffer.writeln(
-          '（注：以上包含 $photoCount 条原始拍照记录；如有复杂化验单，建议附带原图给 AI 核对数值）',
-        );
       }
     }
 
@@ -155,7 +153,7 @@ class AiExportFormatter {
     }
 
     buffer.writeln('━' * 20);
-    buffer.writeln(record.content.trim());
+    buffer.writeln(_cleanRecordContent(record).trim());
     buffer.writeln('━' * 20);
     buffer.writeln('请结合以上记录帮我解读重点指标与注意事项（仅供参考，所有建议请遵照医嘱）：');
     return buffer.toString();

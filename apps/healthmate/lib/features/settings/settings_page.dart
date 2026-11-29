@@ -136,7 +136,7 @@ class SettingsPage extends ConsumerWidget {
 
           // ── 关于 ──
           _Section(title: '关于', children: [
-            const _Tile(icon: Icons.info, title: '版本', subtitle: 'v0.3.4'),
+            const _Tile(icon: Icons.info, title: '版本', subtitle: 'v0.3.5'),
             _Tile(
               icon: Icons.gavel,
               title: '免责声明',

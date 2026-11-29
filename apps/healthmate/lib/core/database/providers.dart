@@ -96,6 +96,15 @@ class TimelineNotifier extends AsyncNotifier<List<HealthRecord>> {
   int _page = 0;
   bool _hasMore = true;
   RecordType? _filterType;
+  String _keyword = '';
+  DateTime? _startDate;
+  DateTime? _endDate;
+
+  String get keyword => _keyword;
+  DateTime? get startDate => _startDate;
+  DateTime? get endDate => _endDate;
+  bool get hasActiveSearch =>
+      _keyword.trim().isNotEmpty || _startDate != null || _endDate != null;
 
   @override
   Future<List<HealthRecord>> build() async {
@@ -113,6 +122,9 @@ class TimelineNotifier extends AsyncNotifier<List<HealthRecord>> {
       profileId: profileId,
       page: _page,
       filterType: _filterType,
+      keyword: _keyword,
+      startDate: _startDate,
+      endDate: _endDate,
     );
 
     if (records.length < HealthRecordDao.pageSize) {
@@ -138,17 +150,44 @@ class TimelineNotifier extends AsyncNotifier<List<HealthRecord>> {
 
   Future<void> setFilter(RecordType? type) async {
     _filterType = type;
-    _page = 0;
-    _hasMore = true;
-    state = const AsyncLoading();
-    state = AsyncData(await _loadPage());
+    await refresh();
+  }
+
+  Future<void> setSearchFilters({
+    String? keyword,
+    DateTime? startDate,
+    DateTime? endDate,
+    bool updateDateRange = false,
+  }) async {
+    if (keyword != null) {
+      _keyword = keyword;
+    }
+    if (updateDateRange) {
+      _startDate = startDate;
+      _endDate = endDate;
+    }
+    await refresh();
+  }
+
+  Future<void> clearSearchFilters() async {
+    _keyword = '';
+    _startDate = null;
+    _endDate = null;
+    _filterType = null;
+    await refresh();
   }
 
   bool get hasMore => _hasMore;
 
   void prependRecord(HealthRecord record) {
+    if (hasActiveSearch) {
+      refresh();
+      return;
+    }
     final current = state.valueOrNull ?? [];
-    state = AsyncData([record, ...current]);
+    final updated = [record, ...current]
+      ..sort((a, b) => b.eventTime.compareTo(a.eventTime));
+    state = AsyncData(updated);
   }
 
   void removeRecord(String id) {

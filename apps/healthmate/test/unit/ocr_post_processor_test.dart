@@ -140,5 +140,24 @@ Central Hospital of Dalian University of Technology
       expect(cleaned, isNot(contains('自助机预约')));
       expect(cleaned, isNot(contains('84440555')));
     });
+
+    test('去除无值空字段粘连（如 住址: 工作单位:、就诊时间后紧跟现住址: 与尾部 门诊病历）', () {
+      const sticky = '''
+电话: 性别:男
+科 室:门神经内科 门诊病历
+住址: 工作单位:
+就诊时间:2026-10-26 08:26:16 现住址:
+主诉:头晕1天
+''';
+      final cleaned = OcrPostProcessor.stripIrrelevantReportFields(sticky);
+      expect(cleaned, contains('科室:门神经内科'));
+      expect(cleaned, contains('就诊时间:2026-10-26 08:26:16'));
+      expect(cleaned, contains('主诉:头晕1天'));
+      expect(cleaned, isNot(contains('电话')));
+      expect(cleaned, isNot(contains('性别')));
+      expect(cleaned, isNot(contains('住址')));
+      expect(cleaned, isNot(contains('工作单位')));
+      expect(cleaned, isNot(contains('门诊病历')));
+    });
   });
 }

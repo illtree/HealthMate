@@ -53,6 +53,48 @@ class SharedProfileBundle {
       records.where((r) => r.photoBase64 != null && r.photoBase64!.isNotEmpty).length;
 }
 
+enum ProfileConflictStrategy {
+  /// 仅补充本机缺失项，冲突字段以本机为准
+  keepLocal,
+
+  /// 以收到档案为准覆盖冲突基础字段，并更新同名慢病/用药/植入物详情
+  overwriteWithIncoming,
+}
+
+class ProfileDiffSummary {
+  final List<String> basicDiffs;
+  final int newAllergiesCount;
+  final int newConditionsCount;
+  final int updatedConditionsCount;
+  final int newMedicationsCount;
+  final int updatedMedicationsCount;
+  final int newImplantsCount;
+  final int updatedImplantsCount;
+  final int newContactsCount;
+  final int newRecordsCount;
+  final int duplicateRecordsCount;
+
+  const ProfileDiffSummary({
+    required this.basicDiffs,
+    required this.newAllergiesCount,
+    required this.newConditionsCount,
+    required this.updatedConditionsCount,
+    required this.newMedicationsCount,
+    required this.updatedMedicationsCount,
+    required this.newImplantsCount,
+    required this.updatedImplantsCount,
+    required this.newContactsCount,
+    required this.newRecordsCount,
+    required this.duplicateRecordsCount,
+  });
+
+  bool get hasConflicts =>
+      basicDiffs.isNotEmpty ||
+      updatedConditionsCount > 0 ||
+      updatedMedicationsCount > 0 ||
+      updatedImplantsCount > 0;
+}
+
 class FamilyImportResult {
   final String profileId;
   final String profileName;
@@ -299,29 +341,239 @@ class FamilyShareService {
     );
   }
 
-  /// 将分享档案信息合并到本地已有同名档案（不覆盖已有条目，仅补全去重后的新项）
+  static String _fmtDay(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// 对比本机同名档案与收到分享包的差异，供导入弹窗清晰告知用户
+  static ProfileDiffSummary analyzeMergeDiff({
+    required HealthProfile local,
+    String? localGender,
+    required List<HealthRecord> existingRecords,
+    required SharedProfileBundle bundle,
+  }) {
+    final incoming = bundle.profile;
+    final diffs = <String>[];
+
+    final lGender = (localGender ?? '').trim();
+    final iGender = (bundle.profileGender ?? '').trim();
+    if (lGender.isNotEmpty && iGender.isNotEmpty && lGender != iGender) {
+      diffs.add('性别：本机「$lGender」 vs 收到「$iGender」');
+    }
+
+    if (local.birthDate != null && incoming.birthDate != null) {
+      final lDay = _fmtDay(local.birthDate!);
+      final iDay = _fmtDay(incoming.birthDate!);
+      if (lDay != iDay) {
+        diffs.add('出生日期：本机「$lDay」 vs 收到「$iDay」');
+      }
+    }
+
+    final lBlood = (local.bloodType ?? '').trim();
+    final iBlood = (incoming.bloodType ?? '').trim();
+    if (lBlood.isNotEmpty && iBlood.isNotEmpty && lBlood != iBlood) {
+      diffs.add('血型：本机「$lBlood」 vs 收到「$iBlood」');
+    }
+
+    final localAllergies = local.allergies.map((e) => e.trim()).toSet();
+    final newAllergies = incoming.allergies
+        .where((a) => a.trim().isNotEmpty && !localAllergies.contains(a.trim()))
+        .length;
+
+    final localCondMap = {
+      for (final c in local.conditions) c.name.trim(): c,
+    };
+    var newConds = 0;
+    var updatedConds = 0;
+    for (final c in incoming.conditions) {
+      final existing = localCondMap[c.name.trim()];
+      if (existing == null) {
+        newConds++;
+      } else if ((existing.diagnosedYear ?? '').trim() !=
+              (c.diagnosedYear ?? '').trim() ||
+          (existing.notes ?? '').trim() != (c.notes ?? '').trim()) {
+        updatedConds++;
+      }
+    }
+
+    final localMedMap = {
+      for (final m in local.currentMedications) m.name.trim(): m,
+    };
+    var newMeds = 0;
+    var updatedMeds = 0;
+    for (final m in incoming.currentMedications) {
+      final existing = localMedMap[m.name.trim()];
+      if (existing == null) {
+        newMeds++;
+      } else if ((existing.dosage ?? '').trim() != (m.dosage ?? '').trim() ||
+          (existing.frequency ?? '').trim() != (m.frequency ?? '').trim() ||
+          (existing.purpose ?? '').trim() != (m.purpose ?? '').trim() ||
+          existing.isActive != m.isActive) {
+        updatedMeds++;
+      }
+    }
+
+    final localImplantMap = {
+      for (final i in local.implants) i.name.trim(): i,
+    };
+    var newImplants = 0;
+    var updatedImplants = 0;
+    for (final i in incoming.implants) {
+      final existing = localImplantMap[i.name.trim()];
+      if (existing == null) {
+        newImplants++;
+      } else if ((existing.brand ?? '').trim() != (i.brand ?? '').trim() ||
+          (existing.implantDate ?? '').trim() !=
+              (i.implantDate ?? '').trim() ||
+          (existing.notes ?? '').trim() != (i.notes ?? '').trim()) {
+        updatedImplants++;
+      }
+    }
+
+    final contactKeys = local.emergencyContacts
+        .map((c) => '${c.name.trim()}|${c.phone.trim()}')
+        .toSet();
+    final newContacts = incoming.emergencyContacts
+        .where(
+          (c) => !contactKeys.contains('${c.name.trim()}|${c.phone.trim()}'),
+        )
+        .length;
+
+    var dupRecords = 0;
+    for (final item in bundle.records) {
+      if (isDuplicateRecord(item, existingRecords)) {
+        dupRecords++;
+      }
+    }
+
+    return ProfileDiffSummary(
+      basicDiffs: diffs,
+      newAllergiesCount: newAllergies,
+      newConditionsCount: newConds,
+      updatedConditionsCount: updatedConds,
+      newMedicationsCount: newMeds,
+      updatedMedicationsCount: updatedMeds,
+      newImplantsCount: newImplants,
+      updatedImplantsCount: updatedImplants,
+      newContactsCount: newContacts,
+      newRecordsCount: bundle.records.length - dupRecords,
+      duplicateRecordsCount: dupRecords,
+    );
+  }
+
+  /// 将分享档案信息合并到本地已有同名档案（支持本机优先仅补空，或以收到内容更新同名差异项）
   static HealthProfile mergeProfiles(
-      HealthProfile local, HealthProfile incoming) {
+    HealthProfile local,
+    HealthProfile incoming, {
+    ProfileConflictStrategy strategy = ProfileConflictStrategy.keepLocal,
+  }) {
     final mergedAllergies = {...local.allergies, ...incoming.allergies}.toList();
 
-    final condNames = local.conditions.map((c) => c.name.trim()).toSet();
-    final mergedConditions = [
-      ...local.conditions,
-      ...incoming.conditions.where((c) => !condNames.contains(c.name.trim())),
-    ];
+    final localCondMap = {
+      for (final c in local.conditions) c.name.trim(): c,
+    };
+    final mergedConditions = <ChronicCondition>[];
+    if (strategy == ProfileConflictStrategy.overwriteWithIncoming) {
+      final incCondMap = {
+        for (final c in incoming.conditions) c.name.trim(): c,
+      };
+      for (final c in local.conditions) {
+        final inc = incCondMap[c.name.trim()];
+        if (inc == null) {
+          mergedConditions.add(c);
+        } else {
+          mergedConditions.add(ChronicCondition(
+            name: c.name,
+            diagnosedYear: (inc.diagnosedYear ?? '').trim().isNotEmpty
+                ? inc.diagnosedYear
+                : c.diagnosedYear,
+            notes: (inc.notes ?? '').trim().isNotEmpty ? inc.notes : c.notes,
+          ));
+        }
+      }
+      for (final c in incoming.conditions) {
+        if (!localCondMap.containsKey(c.name.trim())) {
+          mergedConditions.add(c);
+        }
+      }
+    } else {
+      mergedConditions.addAll(local.conditions);
+      mergedConditions.addAll(
+        incoming.conditions.where((c) => !localCondMap.containsKey(c.name.trim())),
+      );
+    }
 
-    final medNames = local.currentMedications.map((m) => m.name.trim()).toSet();
-    final mergedMeds = [
-      ...local.currentMedications,
-      ...incoming.currentMedications
-          .where((m) => !medNames.contains(m.name.trim())),
-    ];
+    final localMedMap = {
+      for (final m in local.currentMedications) m.name.trim(): m,
+    };
+    final mergedMeds = <Medication>[];
+    if (strategy == ProfileConflictStrategy.overwriteWithIncoming) {
+      final incMedMap = {
+        for (final m in incoming.currentMedications) m.name.trim(): m,
+      };
+      for (final m in local.currentMedications) {
+        final inc = incMedMap[m.name.trim()];
+        if (inc == null) {
+          mergedMeds.add(m);
+        } else {
+          mergedMeds.add(Medication(
+            id: m.id,
+            name: m.name,
+            dosage: inc.dosage ?? m.dosage,
+            frequency: inc.frequency ?? m.frequency,
+            purpose: inc.purpose ?? m.purpose,
+            isActive: inc.isActive,
+            startDate: inc.startDate ?? m.startDate,
+          ));
+        }
+      }
+      for (final m in incoming.currentMedications) {
+        if (!localMedMap.containsKey(m.name.trim())) {
+          mergedMeds.add(m);
+        }
+      }
+    } else {
+      mergedMeds.addAll(local.currentMedications);
+      mergedMeds.addAll(
+        incoming.currentMedications
+            .where((m) => !localMedMap.containsKey(m.name.trim())),
+      );
+    }
 
-    final implantNames = local.implants.map((i) => i.name.trim()).toSet();
-    final mergedImplants = [
-      ...local.implants,
-      ...incoming.implants.where((i) => !implantNames.contains(i.name.trim())),
-    ];
+    final localImplantMap = {
+      for (final i in local.implants) i.name.trim(): i,
+    };
+    final mergedImplants = <MedicalImplant>[];
+    if (strategy == ProfileConflictStrategy.overwriteWithIncoming) {
+      final incImplantMap = {
+        for (final i in incoming.implants) i.name.trim(): i,
+      };
+      for (final i in local.implants) {
+        final inc = incImplantMap[i.name.trim()];
+        if (inc == null) {
+          mergedImplants.add(i);
+        } else {
+          mergedImplants.add(MedicalImplant(
+            id: i.id,
+            name: i.name,
+            brand: (inc.brand ?? '').trim().isNotEmpty ? inc.brand : i.brand,
+            implantDate: (inc.implantDate ?? '').trim().isNotEmpty
+                ? inc.implantDate
+                : i.implantDate,
+            notes: (inc.notes ?? '').trim().isNotEmpty ? inc.notes : i.notes,
+          ));
+        }
+      }
+      for (final i in incoming.implants) {
+        if (!localImplantMap.containsKey(i.name.trim())) {
+          mergedImplants.add(i);
+        }
+      }
+    } else {
+      mergedImplants.addAll(local.implants);
+      mergedImplants.addAll(
+        incoming.implants.where((i) => !localImplantMap.containsKey(i.name.trim())),
+      );
+    }
 
     final contactKeys = local.emergencyContacts
         .map((c) => '${c.name.trim()}|${c.phone.trim()}')
@@ -333,12 +585,23 @@ class FamilyShareService {
       ),
     ];
 
+    final localBlood = (local.bloodType ?? '').trim();
+    final incBlood = (incoming.bloodType ?? '').trim();
+    final resolvedBirthDate =
+        strategy == ProfileConflictStrategy.overwriteWithIncoming
+            ? (incoming.birthDate ?? local.birthDate)
+            : (local.birthDate ?? incoming.birthDate);
+    final resolvedBloodType =
+        strategy == ProfileConflictStrategy.overwriteWithIncoming
+            ? (incBlood.isNotEmpty ? incBlood : (localBlood.isNotEmpty ? localBlood : null))
+            : (localBlood.isNotEmpty ? localBlood : (incBlood.isNotEmpty ? incBlood : null));
+
     return HealthProfile(
       id: local.id,
       name: local.name,
       avatarPath: local.avatarPath,
-      birthDate: local.birthDate ?? incoming.birthDate,
-      bloodType: local.bloodType ?? incoming.bloodType,
+      birthDate: resolvedBirthDate,
+      bloodType: resolvedBloodType,
       allergies: mergedAllergies,
       conditions: mergedConditions,
       currentMedications: mergedMeds,
@@ -411,6 +674,7 @@ class FamilyShareService {
     required HealthProfileDao profileDao,
     required HealthRecordDao recordDao,
     HealthProfile? mergeTarget,
+    ProfileConflictStrategy conflictStrategy = ProfileConflictStrategy.keepLocal,
     String? customNewName,
   }) async {
     final appDir = await getApplicationDocumentsDirectory();
@@ -424,11 +688,16 @@ class FamilyShareService {
     List<HealthRecord> existingRecords = const [];
 
     if (mergeTarget != null) {
-      final merged = mergeProfiles(mergeTarget, bundle.profile);
+      final merged = mergeProfiles(
+        mergeTarget,
+        bundle.profile,
+        strategy: conflictStrategy,
+      );
       await profileDao.updateProfile(merged);
       if (bundle.profileGender != null) {
         final existingGender = await profileDao.getProfileGender(merged.id);
-        if (existingGender == null) {
+        if (existingGender == null ||
+            conflictStrategy == ProfileConflictStrategy.overwriteWithIncoming) {
           await profileDao.updateProfileGender(merged.id, bundle.profileGender);
         }
       }

@@ -97,5 +97,70 @@ void main() {
       );
       expect(FamilyShareService.isDuplicateRecord(dupIncoming, [existingRecord]), isTrue);
     });
+
+    test('同名档案存在内容差异时，可分析差异并支持保留本机或以收到档案更新', () {
+      final local = HealthProfile(
+        id: 'local-1',
+        name: '蓝玉平',
+        birthDate: DateTime(1945, 5, 12),
+        bloodType: 'A+',
+        allergies: const ['青霉素'],
+        conditions: const [ChronicCondition(name: '高血压', notes: '轻度')],
+        currentMedications: [
+          Medication(id: 'm1', name: '阿司匹林', dosage: '100mg', isActive: true),
+        ],
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      );
+      final incoming = HealthProfile(
+        id: 'inc-1',
+        name: '蓝玉平',
+        birthDate: DateTime(1945, 5, 12),
+        bloodType: 'O+',
+        allergies: const ['青霉素'],
+        conditions: const [ChronicCondition(name: '高血压', notes: '2级')],
+        currentMedications: [
+          Medication(id: 'm2', name: '阿司匹林', dosage: '50mg', isActive: false),
+        ],
+        createdAt: DateTime(2026, 2, 1),
+        updatedAt: DateTime(2026, 2, 1),
+      );
+      final bundle = SharedProfileBundle(
+        schemaVersion: 1,
+        exportedAt: DateTime(2026, 10, 26),
+        profile: incoming,
+        profileGender: '男',
+        records: const [],
+      );
+
+      final diff = FamilyShareService.analyzeMergeDiff(
+        local: local,
+        localGender: '女',
+        existingRecords: const [],
+        bundle: bundle,
+      );
+      expect(diff.hasConflicts, isTrue);
+      expect(diff.basicDiffs.length, equals(2));
+      expect(diff.updatedMedicationsCount, equals(1));
+      expect(diff.updatedConditionsCount, equals(1));
+
+      final keepLocalMerged = FamilyShareService.mergeProfiles(
+        local,
+        incoming,
+        strategy: ProfileConflictStrategy.keepLocal,
+      );
+      expect(keepLocalMerged.bloodType, equals('A+'));
+      expect(keepLocalMerged.currentMedications.first.dosage, equals('100mg'));
+
+      final overwriteMerged = FamilyShareService.mergeProfiles(
+        local,
+        incoming,
+        strategy: ProfileConflictStrategy.overwriteWithIncoming,
+      );
+      expect(overwriteMerged.bloodType, equals('O+'));
+      expect(overwriteMerged.conditions.first.notes, equals('2级'));
+      expect(overwriteMerged.currentMedications.first.dosage, equals('50mg'));
+      expect(overwriteMerged.currentMedications.first.isActive, isFalse);
+    });
   });
 }

@@ -351,13 +351,17 @@ class OcrPostProcessor {
   }
 
   static final _noisyPairRegex = RegExp(
-    r'(?:患者姓名|患者性别|姓\s*名|性\s*别|年\s*龄|患者类型|病人号|门诊号|住院号|病历号|就诊号|检查号|样本号|条码号|流水号|标本编号|标本类型|床号|状态|现住址|家庭住址|住\s*址|工作单位|单位名称?|职\s*业|民\s*族|婚\s*姻|婚\s*况|籍\s*贯|联系电话|电\s*话|手机号|身份证号|医保卡号|医保类型|就诊卡号|卡号|联系人|申请医师|申请医生|送检医师|送检医生|检查技师|检验者|审核者|操作者|报告医师|设备型号|收费类别|费别)'
-    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,6}\s*[:：])).)*',
+    r'(?:患者姓名|患者性别|姓\s*名|性\s*别|年\s*龄|患者类型|病人号|门诊号|住院号|病历号|就诊号|检查号|样本号|条码号|流水号|标本编号|标本类型|床号|状态|现\s*住\s*址|家庭住址|通讯地址|住\s*址|工作\s*单位|单位名称?|邮\s*编|职\s*业|民\s*族|婚\s*姻|婚\s*况|籍\s*贯|联系电话|电\s*话|手\s*机|手机号|身份证号|医保卡号|医保类型|就诊卡号|卡号|联系人|申请医师|申请医生|送检医师|送检医生|检查技师|检验者|审核者|操作者|报告医师|设备型号|收费类别|费别)'
+    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,8}\s*[:：])).)*',
+  );
+
+  static final _emptyNoisyLabelRegex = RegExp(
+    r'(?:^|\s+)(?:现\s*住\s*址|家庭住址|通讯地址|住\s*址|工作\s*单位|单位名称|联系电话|电\s*话|手\s*机|性\s*别|姓\s*名|年\s*龄)\s*[:：]?(?=\s|$)',
   );
 
   static final _secondaryTimePairRegex = RegExp(
     r'(?:采样|接收|核收|申请|打印)\s*(?:日期|时间)'
-    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,6}\s*[:：])).)*',
+    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,8}\s*[:：])).)*',
   );
 
   static final _hospitalPhraseRegex = RegExp(
@@ -374,7 +378,7 @@ class OcrPostProcessor {
   );
 
   static final _appointmentBlockStartRegex = RegExp(
-    r'^预约(?:挂号)?方式\s*[:：]?',
+    r'(?:^|\s)预约(?:挂号)?方式\s*[:：]?',
   );
 
   static final _appointmentChannelRegex = RegExp(
@@ -382,7 +386,7 @@ class OcrPostProcessor {
   );
 
   static final _promoFooterLineRegex = RegExp(
-    r'(?:公众号|生活号|(?:支付|付)宝生活|中医洗言网|医院(?:官|洗)网)',
+    r'(?:公众号|生活号|(?:支付|付)宝生活|中医洗言网|医院(?:官|洗)网|健康大连|微信平台预约|(?:官网|114|手机\s*APP|电话|自助机)预约)',
   );
 
   /// 去除报告中的医院抬头、患者个人隐私/编号、医生签名与预约/公众号页脚废话，
@@ -390,20 +394,23 @@ class OcrPostProcessor {
   static String stripIrrelevantReportFields(String rawText) {
     if (rawText.trim().isEmpty) return rawText;
 
+    final normalizedInput = normalizeMedicalText(rawText);
     final hasPrimaryReportTime = RegExp(
       r'(?:报告|检查|就诊|诊断)\s*(?:日期|时间)',
-    ).hasMatch(rawText);
+    ).hasMatch(normalizedInput);
 
     final keptLines = <String>[];
     var inAppointmentBlock = false;
-    for (final rawLine in rawText.split(RegExp(r'[\r\n]+'))) {
+    for (final rawLine in normalizedInput.split(RegExp(r'[\r\n]+'))) {
       var line = rawLine.trim();
       if (line.isEmpty) continue;
-      if (_appointmentBlockStartRegex.hasMatch(line)) {
+      final apptMatch = _appointmentBlockStartRegex.firstMatch(line);
+      if (apptMatch != null) {
         inAppointmentBlock = true;
-        continue;
-      }
-      if (inAppointmentBlock) {
+        final prefix = line.substring(0, apptMatch.start).trim();
+        if (prefix.isEmpty) continue;
+        line = prefix;
+      } else if (inAppointmentBlock) {
         if (_appointmentChannelRegex.hasMatch(line) ||
             RegExp(r'^[\d、.\s/]+$').hasMatch(line)) {
           continue;
@@ -418,6 +425,7 @@ class OcrPostProcessor {
 
       line = line
           .replaceAll(_noisyPairRegex, ' ')
+          .replaceAll(_emptyNoisyLabelRegex, ' ')
           .replaceAll(_hospitalPhraseRegex, ' ')
           .replaceAll(_footerBoilerplateRegex, ' ');
 
@@ -426,6 +434,7 @@ class OcrPostProcessor {
       }
 
       line = line
+          .replaceAll(RegExp(r'\s+(?:门诊|住院)病历(?=\s|$)'), '')
           .replaceAll(RegExp(r'\s+(?:门诊|住院|急诊)$'), '')
           .replaceAll(RegExp(r'^(?:门诊|住院|急诊)$'), '')
           .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
@@ -438,6 +447,6 @@ class OcrPostProcessor {
     }
 
     final result = keptLines.join('\n').trim();
-    return result.isEmpty ? rawText.trim() : result;
+    return result.isEmpty ? normalizedInput.trim() : result;
   }
 }
