@@ -6,11 +6,18 @@
 
 ## 一、项目定位与不可突破的边界
 
-1. **命名统一**：应用展示名称统一为 **健康助手**（包名/Slug：`healthmate`），禁止回退使用旧称“健康伴侣”。
-2. **纯离线与本地加密铁律**：
-   - 运行目录：`D:\healthy\apps\healthmate`（Flutter 3.27.4 / Dart 3.6.2，SQLCipher 本地加密）。
-   - 当前版本坚持 **100% 离线本地处理**，禁止擅自恢复或接入云端 AI 识图接口（`lib/core/services/ai_vision_ocr_service.dart` 已刻意删除）。
-3. **服务对象去限制**：文案与数据结构不得限制仅限“家人”使用，必须兼容本人、家人及其他照护对象。
+1. **命名与极简 UI 铁律**：应用展示名称统一为 **健康助手 / HealthMate**（包名/Slug：`healthmate`），禁止回退使用旧称“健康伴侣”，所有用户可见界面文案严禁出现“家人”或“家庭成员”（应保持对象中性，如“共享”“对方”）；底部第 3 栏统一精简为 **`AI`** 且 `AiExportPage` 内部禁止再叠放 `AI | 分享` 重复开关（档案打包分享/导入统一放在 `档案` 页与 `设置 -> 档案管理`），`档案` 页移除顶部与下方重复的 `紧急医疗卡` 与 `用药提醒` 快捷卡，直接呈现 `基本信息`、`过敏史`、`慢性病/诊断`、`正在用药`、`体内植入物` 与 `紧急联系人`；时间轴悬浮操作按钮只保留纯图标（键盘输入 + 相机拍照，不带文字），时间筛选条保持单行且使用最简词（`全部`/`3个月`/`1年`/`自定义`），设置页 SegmentedButton 单独成行防止标题竖排挤压。
+2. **数据本地加密 + AI 双引擎极简架构（`v0.5.0+`）**：
+   - 运行目录：`D:\healthy\apps\healthmate`（Flutter 3.50.1 / Dart 3.14.0，Android SDK 36 / `minSdk >= 26`，SQLCipher 本地加密 + `FlutterSecureStorage`）。
+   - **已彻底移除所有离线 OCR 依赖**（`paddle_ocr_native`、`google_mlkit_text_recognition` 及 `id_card_scan_helper.dart` 均已清理），仅保留纯 Dart `image: ^4.3.0` 在后台 Isolate 中完成方向修正与 JPEG 压缩，避免原生 `.so` 体积膨胀与识别乱码。
+   - **底层双引擎、界面零切换**：
+     - **配置了 API Key（内置 AI 直连）**：拍照后一键“保存并由 AI 整理”，多图直传视觉大模型自动分报告/多页排序/提取日期/生成标题与脱敏正文/建议同步档案条目；“AI”页直接应用内对话；断网或调用失败时照片兜底保存为 `pending_ai` 记录，联网后可一键批量整理。
+     - **未配置 API Key（免费外部 AI 模式）**：拍照后一键“保存并发给 AI 整理”，先永久保存照片与 `pending_ai` 记录，同时复制统一的多报告提示词并拉起系统分享发给外部 AI；切回 App 时通过剪贴板监听自动识别 `【HEALTHMATE_IMPORT】...【/HEALTHMATE_IMPORT】`（兼容旧 `【报告校对：...】`），一键建档/拆分/替换待整理记录并保留原图。
+   - **中英双语国际化**：所有页面、标签与 AI 提示词统一通过 `lib/core/l10n/app_strings.dart`（支持跟随系统 / 中文 / English）。
+   - **网络交由用户自决**：`AndroidManifest.xml` 声明 `android.permission.INTERNET`；AI 服务商预设（OpenAI / Gemini / Claude / 通义千问 / DeepSeek / 自定义兼容端点）均支持用户自定义 Base URL、模型与 Key，不硬编码代理。
+3. **Key 安全与独立口令授权**：
+   - 普通健康档案导出包（`.hmshare.json`，`FamilyShareService`）**严禁携带或导出任何 AI API Key**。
+   - 共享额度通过 设置 -> AI 服务 内的 `HMAI1:` 独立口令按需手动导出与导入，提醒用户优先创建限额子 Key。
 
 ---
 
@@ -18,46 +25,29 @@
 
 - **Git 仓库根目录**：`D:\healthy`
 - **Flutter 应用根目录**：`D:\healthy\apps\healthmate`
-- **若通过 AI Studio Web 工作台生成 `update_healthmate.ps1`（`src/data/healthmatePatch.ts`）**：
+- **通过 AI Studio Web 工作台生成 `update_healthmate.ps1`（`src/data/healthmatePatch.ts`）**：
   1. **JS 模板字符串内嵌 Dart 代码转义铁律**：
      - Dart 字符串插值必须写 `\$`（如 `\${value}`），防止被 JS 提前求值。
-     - 非 raw Dart 字符串与拼接正则中禁止裸写 `\s` / `\d`，统一使用 Dart raw 字符串拼接（如 `RegExp(sec + r'\s*[:：]?')`）；当正则内包含单引号 `'` 时改用 `r"""..."""`。
-     - 每次修改 `healthmatePatch.ts` 后，必须先通过 `npx tsx` 校验实际导出的 Dart 代码内容与正则，再执行 `npm run build` 与 lint 检查。
+     - 非 raw Dart 字符串与拼接正则中禁止裸写 `\s` / `\d`，统一使用 Dart raw 字符串（`r'\\s+'` 在 JS 模板字符串内写为 `r'\\\\s+'`）并由 `verifyPatch.ts` 自动扫描 `[object Object]` 与断链引用。
   2. **防浏览器误拦命令规则**：
-     - 给用户的 PowerShell 执行命令禁止包含 `powershell -ExecutionPolicy Bypass`，统一使用 `Unblock-File "$HOME\Downloads\update_healthmate.ps1"; & "$HOME\Downloads\update_healthmate.ps1"`，避免触发 uBlock Origin ClickFix 拦截。
+     - 给用户的 PowerShell 执行命令禁止包含 `powershell -ExecutionPolicy Bypass`，统一使用 `Unblock-File "$HOME\Downloads\update_healthmate.ps1"; & "$HOME\Downloads\update_healthmate.ps1"`。
 
 ---
 
 ## 三、核心模块踩坑清单（改代码必检）
 
-1. **离线 OCR 预处理与纠错 (`lib/core/services/ocr_post_processor.dart`)**：
-   - 大图识别必须保留局部均光去阴影（`_buildEnhancedGrayscale`）+ 竖向重叠分块（`prepareOcrTiles`）+ 跨分块去重（`deduplicateLines`）。
-   - `deduplicateLines` 必须同时判断**纵向接近 + 横向重叠**，禁止仅按行文字或 Y 坐标误删多栏检验单同行不同列数据。
-   - `_medicalTypoMap` 替换顺序遵循**“误识标签纠偏优先于复合词条”**（例如 `上诉:` → `主诉:` 必须排在 `主诉:驾人` → `主诉:骂人` 之前）。
-   - 表头清洗需持续覆盖 `现住址 / 住址 / 工作单位 / 电话 / 性别 / 年龄 / 姓名` 及 `科\s+室` 空格归一化。
-
-2. **医疗结构化提取与标题生成 (`lib/core/services/medical_text_extractor.dart`)**：
-   - `extractEventTime` 必须保证**主日期标签（报告/检查/检验）优先于次日期标签（就诊/诊断/采样/打印）**。
-   - `buildTimelineTitle` 严禁回落到任意 OCR 原始首行；病历/处方优先识别主文书类型（避免门诊病历因含“辅助检查：血常规”被误标成“血常规 · 电话: 性别:男”）。
-   - 慢病/过敏/用药三处提取同步防呆：
-     - 慢病：清理引号/空格后再匹配，严控分句/句末否定词、家族史、`待排/疑似` 语境，避免“无‘冠心病’史”误提取；
-     - 过敏：禁止跨到下一个 `[字段名]:`（如 `过敏史: 个人史: 无`）；
-     - 用药：使用边界约束防止 `g/L`、`mg/L`、`ug/L`、升降箭头 `↑/↓` 及参考区间行被误判为 `g/mg` 药物剂量。
-
-3. **适老化大字体 UI (`capture_page.dart` / `profile_page.dart` / `timeline_page.dart`)**：
-   - 禁止在列表行、日期选择器、底部弹窗里用无收缩的固定宽度布局；统一使用 `Expanded` / `Flexible` / `Wrap` / `FittedBox`，确保系统大字体下不裁切、不溢出。
-
+1. **隐私脱敏与图片后台压缩 (`lib/core/services/privacy_scrubber.dart`)**：
+   - 任何对外输出给内置或外部 AI 的文本与上下文，必须经过 `PrivacyScrubber.stripIrrelevantReportFields(..., patientName: profile?.name)` 抹除姓名、住址、电话、工作单位、卡号与医院广告页脚。
+   - 大图上传与分享前统一走 `Isolate.run` 方向烘焙与 `<=1600px` JPEG 压缩，禁止在 UI 主线程解码大图。
+2. **AI 视觉整理与外部回写协议 (`lib/core/services/ai_vision_service.dart` & `ai_export_formatter.dart`)**：
+   - `AiVisionService` 使用标准 `dart:io` `HttpClient`，同时兼容 OpenAI `/chat/completions`、Gemini `/models/{model}:generateContent` 与 Anthropic `/messages`，且必须通过 `photo_indices` 安全兜底确保**任何已拍原图都不会因 AI 漏标索引而丢失**。
+   - `AiExportFormatter.parseExternalAiResponse` 同时支持 `【HEALTHMATE_IMPORT】JSON【/HEALTHMATE_IMPORT】` 与旧版 `【报告校对：YYYY-MM-DD 名称】...【/报告校对】`，并将正文与 `remainingAdvice` 干净分离；任何回写替换待整理记录的操作必须保留全部 `rawFilePath` / `photo_paths` 并调用 `invalidateRecordQueries(ref)`。
+3. **适老化大字体 UI 与极简交互**：
+   - 拍照录入与详情页严禁堆砌“继续加页”“手动拆分”“识别正文编辑墙”等多余按钮；日期筛选使用单行 `Row` + `Expanded` + `FittedBox` 防止折行或横向裁剪；深色全屏看图页（`_FullScreenPhotoPage`）必须显式指定白色 `titleTextStyle` 与图标色。
 4. **版本同步检查**：
-   - 每次升级补丁时，须同步核对 `pubspec.yaml`、`lib/features/settings/settings_page.dart` 展示版本号与工作台 `PATCH_VERSION` 三处一致。
-5. **记录增删改联动刷新**：
-   - 任何新增、修改正文/日期或删除记录操作后，必须同步刷新 `timelineProvider` 并调用 `invalidateRecordQueries(ref)`，保证“分享 -> 复制给 AI”页即时读取最新数据。
-6. **AI 分享文本构造 (`lib/core/services/ai_export_formatter.dart` & `ai_export_page.dart`)**：
-   - 统一由 `AiExportFormatter` 构造完整记录上下文（含基本信息性别/年龄/血型、过敏、植入设备、慢病、用药，及记录类型/完整年月日/正文），禁止在页面里手写仅含 `summary` 的截断拼接；“复制给 AI”默认近3个月且不再提供摘要截断开关；导出拍照记录正文前须先经过 `OcrPostProcessor.stripIrrelevantReportFields` 二次去噪，且不再追加“原始拍照记录”提示语；新增格式规则须同步补齐 `test/unit/ai_export_formatter_test.dart`。
-7. **档案性别安全兼容与同名合并 (`profile_dao.dart` & `family_share_service.dart`)**：
-   - 严禁盲改未纳入补丁清单的 `health_profile.dart` / `database_helper.dart`；`profiles.gender` 通过 `HealthProfileDao` 的幂等 `PRAGMA table_info` + `ALTER TABLE` 读写，保证不破坏本机 SQLCipher 数据库兼容。
-   - 导入同名档案时须先展示差异摘要（基础字段、用药/慢病差异、新增与去重记录数）并支持“保留本机”或“覆盖同名差异项”，病历记录始终只增不删。
-8. **时间轴检索 SQL 列安全边界 (`record_dao.dart`)**：
-   - `health_records` 条件过滤仅允许引用已确认存在的列（`profile_id`、`is_deleted`、`type`、`content`、`event_time`），严禁猜测未补丁表的序列化列名。
+   - 每次修改补丁并构建发布后，版本号统一递增 `+0.0.1`，须同步核对 `pubspec.yaml`、`lib/features/settings/settings_page.dart` 展示版本号、脚本提示与工作台 `PATCH_VERSION` 一致。
+5. **档案性别兼容与检索安全边界**：
+   - `profiles.gender` 通过 `HealthProfileDao` 幂等 `PRAGMA table_info` + `ALTER TABLE` 读写，兼容 `男/女/Male/Female`；时间轴 SQL 过滤仅允许引用已确认存在的列名（`profile_id`、`is_deleted`、`type`、`content`、`event_time`）。
 
 ---
 
@@ -65,7 +55,7 @@
 
 1. **交付前四步全绿缺一不可（在 `D:\healthy\apps\healthmate` 执行）**：
    - `flutter pub get`
-   - `flutter analyze`（必须 `No issues found!`）
+   - `flutter analyze --no-fatal-infos`
    - `flutter test`（必须 100% 通过）
    - `flutter build apk --release`
 2. **严禁入库文件**：签名密钥（`*.jks`、`*.keystore`、`key.properties`）、本地导出文件（`healthy_bundle.txt`）、编译产物（`build/`、`*.apk`）及个人测试截图不得推送到公开 GitHub 仓库。

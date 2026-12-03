@@ -2,14 +2,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import '../../core/database/providers.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_record.dart';
+import '../../core/services/ai_export_formatter.dart';
+import '../../core/services/external_share_service.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../settings/settings_page.dart';
-import '../voice/voice_service.dart';
 
-/// 记录详情页（查看与修改正文、复制正文、原图查看与转发、朗读、修改报告日期）
 class RecordDetailPage extends ConsumerStatefulWidget {
   final HealthRecord record;
 
@@ -21,190 +22,343 @@ class RecordDetailPage extends ConsumerStatefulWidget {
 
 class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
   late HealthRecord _record;
-  late TextEditingController _contentController;
+  final FlutterTts _tts = FlutterTts();
   bool _isSpeaking = false;
-  bool _isUpdatingDate = false;
-  bool _isEditingContent = false;
-  bool _isSavingContent = false;
+  int _activePhotoIndex = 0;
 
   @override
   void initState() {
     super.initState();
     _record = widget.record;
-    _contentController = TextEditingController(text: _record.content);
+    _tts.setCompletionHandler(() {
+      if (mounted) setState(() => _isSpeaking = false);
+    });
   }
 
   @override
   void dispose() {
-    _contentController.dispose();
+    _tts.stop();
     super.dispose();
   }
 
-  Future<void> _toggleSpeak() async {
-    final voice = ref.read(voiceServiceProvider);
+  Future<void> _toggleSpeech(AppStrings s) async {
     if (_isSpeaking) {
-      await voice.stopSpeaking();
-      if (mounted) setState(() => _isSpeaking = false);
+      await _tts.stop();
+      setState(() => _isSpeaking = false);
       return;
     }
-
-    final rate = ref.read(speechRateProvider);
-    setState(() => _isSpeaking = true);
     try {
-      await voice.speak(
-        _record.content,
-        speechRate: rate,
-        onComplete: () {
-          if (mounted) setState(() => _isSpeaking = false);
-        },
-      );
+      final rate = ref.read(speechRateProvider);
+      await _tts.setLanguage(s.isEnglish ? 'en-US' : 'zh-CN');
+      await _tts.setSpeechRate(rate);
+      setState(() => _isSpeaking = true);
+      await _tts.speak(_record.content);
     } catch (e) {
+      setState(() => _isSpeaking = false);
       if (mounted) {
-        setState(() => _isSpeaking = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('朗读失败：$e'), backgroundColor: Colors.orange),
+          SnackBar(content: Text('${s.speakFailed}: $e')),
         );
       }
     }
   }
 
-  Future<void> _pickEventDate() async {
+  Future<void> _editDate(AppStrings s) async {
     final now = DateTime.now();
-    final lastDate = DateTime(now.year, now.month, now.day);
-    final firstDate = DateTime(1990);
-    var initialDate = DateTime(
+    final first = DateTime(1980);
+    final last = DateTime(now.year, now.month, now.day);
+    var init = DateTime(
       _record.eventTime.year,
       _record.eventTime.month,
       _record.eventTime.day,
     );
-    if (initialDate.isAfter(lastDate)) initialDate = lastDate;
-    if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+    if (init.isAfter(last)) init = last;
+    if (init.isBefore(first)) init = first;
 
     final picked = await showDatePicker(
       context: context,
-      initialDate: initialDate,
-      firstDate: firstDate,
-      lastDate: lastDate,
-      helpText: '选择报告/检查产生日期',
+      initialDate: init,
+      firstDate: first,
+      lastDate: last,
+      helpText: s.pickRecordDate,
     );
     if (picked == null || !mounted) return;
 
-    await _updateEventTime(DateTime(picked.year, picked.month, picked.day));
-  }
-
-  Future<void> _updateEventTime(DateTime newTime) async {
-    if (_isUpdatingDate) return;
-    setState(() => _isUpdatingDate = true);
-    try {
-      final updated = _record.copyWith(eventTime: newTime);
-      await ref.read(recordDaoProvider).update(updated);
-      await ref.read(timelineProvider.notifier).refresh();
-      invalidateRecordQueries(ref);
-
-      if (mounted) {
-        setState(() => _record = updated);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '✅ 记录日期已更新为 ${newTime.year}年${newTime.month}月${newTime.day}日',
-            ),
-            backgroundColor: const Color(0xFF1A7A6E),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('更新日期失败：$e'), backgroundColor: Colors.red),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isUpdatingDate = false);
+    final updatedTime = DateTime(
+      picked.year,
+      picked.month,
+      picked.day,
+      _record.eventTime.hour,
+      _record.eventTime.minute,
+    );
+    final updated = _record.copyWith(eventTime: updatedTime);
+    await ref.read(recordDaoProvider).update(updated);
+    await ref.read(timelineProvider.notifier).refresh();
+    invalidateRecordQueries(ref);
+    if (mounted) {
+      setState(() => _record = updated);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.saved)),
+      );
     }
   }
 
-  Future<void> _saveContentEdit() async {
-    if (_isSavingContent) return;
-    final trimmed = _contentController.text.trim();
-    if (trimmed.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('记录内容不能为空')),
-      );
+  Future<void> _editTitleAndContent(AppStrings s) async {
+    final titleCtrl = TextEditingController(
+      text: _record.customTitle ??
+          MedicalTextExtractor.buildTimelineTitle(
+            _record,
+            isEnglish: s.isEnglish,
+          ),
+    );
+    final contentCtrl = TextEditingController(text: _record.content);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.edit),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: titleCtrl,
+                decoration: InputDecoration(
+                  labelText: s.titleLabel,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 8,
+                decoration: InputDecoration(
+                  labelText: s.recordContent,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.save),
+          ),
+        ],
+      ),
+    );
+
+    if (ok != true) return;
+    final newContent = contentCtrl.text.trim();
+    if (newContent.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.contentCannotBeEmpty)),
+        );
+      }
       return;
     }
 
-    setState(() => _isSavingContent = true);
-    try {
-      final map = _record.toMap();
-      map['content'] = trimmed;
-      final updated = HealthRecord.fromMap(map);
-      await ref.read(recordDaoProvider).update(updated);
-      await ref.read(timelineProvider.notifier).refresh();
-      invalidateRecordQueries(ref);
+    final structured = Map<String, dynamic>.from(_record.structured);
+    final newTitle = titleCtrl.text.trim();
+    if (newTitle.isNotEmpty) {
+      structured[HealthRecord.kStructuredCustomTitleKey] = newTitle;
+    }
+    structured.remove(HealthRecord.kStructuredPendingAiKey);
 
-      if (mounted) {
-        setState(() {
-          _record = updated;
-          _isEditingContent = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✅ 记录文字已更新'),
-            backgroundColor: Color(0xFF1A7A6E),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('保存失败：$e'), backgroundColor: Colors.red),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isSavingContent = false);
+    final updated = _record.copyWith(
+      content: newContent,
+      structured: structured,
+    );
+    await ref.read(recordDaoProvider).update(updated);
+    await ref.read(timelineProvider.notifier).refresh();
+    invalidateRecordQueries(ref);
+    if (mounted) {
+      setState(() => _record = updated);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.saved)),
+      );
     }
   }
 
-  Future<void> _copyPlainContent() async {
-    await Clipboard.setData(ClipboardData(text: _record.content));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('✅ 已复制记录正文'),
-          backgroundColor: Color(0xFF1A7A6E),
+  Future<void> _confirmDelete(AppStrings s) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.moveToTrashTitle),
+        content: Text(s.moveToTrashDesc),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              s.delete,
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    await ref.read(recordDaoProvider).softDelete(_record.id);
+    ref.read(timelineProvider.notifier).removeRecord(_record.id);
+    invalidateRecordQueries(ref);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _shareToExternalAiForVerify(
+    AppStrings s,
+    List<String> photos,
+  ) async {
+    final profile = ref.read(currentProfileProvider).valueOrNull;
+    final gender = ref.read(currentProfileGenderProvider).valueOrNull;
+
+    final String fullText;
+    if (_record.isPendingAi && photos.isNotEmpty) {
+      fullText = AiExportFormatter.buildBatchCapturePrompt(
+        photoCount: photos.length,
+        patientName: profile?.name,
+        isEnglish: s.isEnglish,
+      );
+    } else {
+      final base = AiExportFormatter.buildSingleRecordPrompt(
+        record: _record,
+        profile: profile,
+        gender: gender,
+        isEnglish: s.isEnglish,
+      );
+      final ask = s.isEnglish
+          ? '\n\nPlease double-check and explain the key findings, abnormal values, and any precautions in plain language.'
+          : '\n\n请结合以上已脱敏记录，帮我交叉核实并通俗解读其中的关键指标、异常项与注意事项。';
+      fullText = '$base$ask';
+    }
+
+    await Clipboard.setData(ClipboardData(text: fullText));
+    if (!mounted) return;
+
+    var shouldShare = true;
+    final skipGuide = ref.read(skipExternalAiGuideProvider);
+    if (photos.isNotEmpty && !skipGuide) {
+      var dontShowAgain = false;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(
+              s.isEnglish
+                  ? 'Verify with External AI'
+                  : '发给其他 AI 核实（含 ${photos.length} 张照片）',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.isEnglish
+                      ? 'Text & prompt copied to clipboard. Some AI apps drop attached text when receiving photos—if only photos appear, paste the text into the chat box.'
+                      : '脱敏记录与提问词已复制到剪贴板。部分 AI 客户端收图时会丢掉附带文字，如只收到图片，在对话框长按「粘贴」即可。',
+                  style: const TextStyle(fontSize: 15, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  value: dontShowAgain,
+                  onChanged: (v) =>
+                      setDialogState(() => dontShowAgain = v == true),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    s.isEnglish ? "Don't show again" : '不再提示',
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(s.cancel),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Share Now' : '去分享'),
+              ),
+            ],
+          ),
         ),
       );
+      if (dontShowAgain && confirmed != null) {
+        await ref.read(skipExternalAiGuideProvider.notifier).setSkip(true);
+      }
+      shouldShare = confirmed == true;
     }
+
+    if (!shouldShare) return;
+    await ExternalShareService.shareFiles(
+      filePaths: photos,
+      text: fullText,
+      chooserTitle: s.isEnglish ? 'Verify with AI' : '发给其他 AI 核实',
+    );
+  }
+
+  void _openFullScreenPhotos(List<String> paths, int initialIndex, AppStrings s) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _FullScreenPhotoPage(
+          paths: paths,
+          initialIndex: initialIndex,
+          title: MedicalTextExtractor.buildTimelineTitle(
+            _record,
+            isEnglish: s.isEnglish,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final r = _record;
-    final title = MedicalTextExtractor.buildTimelineTitle(r);
-    final hasImage =
-        r.rawFilePath != null && File(r.rawFilePath!).existsSync();
-    final dt = r.eventTime;
-    final hasClock = dt.hour != 0 || dt.minute != 0;
-    final timeStr =
-        '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}'
-        '${hasClock ? ' ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}' : ''}';
-
-    final detectedDate = MedicalTextExtractor.extractEventTime(r.content);
+    final s = ref.watch(appStringsProvider);
+    final title = MedicalTextExtractor.buildTimelineTitle(
+      _record,
+      isEnglish: s.isEnglish,
+    );
+    final photos = _record.photoPaths
+        .where((path) => File(path).existsSync())
+        .toList(growable: false);
+    final t = _record.eventTime;
+    final dateStr =
+        '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}'
+        '${(t.hour != 0 || t.minute != 0) ? ' ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}' : ''}';
 
     return Scaffold(
       appBar: AppBar(
         title: Text(title, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
-            icon: Icon(
-              _isSpeaking
-                  ? Icons.stop_circle_outlined
-                  : Icons.volume_up_outlined,
-              size: 28,
-              color: _isSpeaking ? const Color(0xFF1A7A6E) : null,
-            ),
-            tooltip: _isSpeaking ? '停止朗读' : '朗读全文',
-            onPressed: _toggleSpeak,
+            icon: Icon(_isSpeaking ? Icons.stop_circle : Icons.volume_up),
+            tooltip: _isSpeaking ? s.stopSpeaking : s.readAloud,
+            onPressed: () => _toggleSpeech(s),
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: s.delete,
+            onPressed: () => _confirmDelete(s),
           ),
         ],
       ),
@@ -213,197 +367,202 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
         children: [
           Wrap(
             spacing: 10,
-            runSpacing: 6,
+            runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Chip(
-                label: Text(r.typeLabel, style: const TextStyle(fontSize: 14)),
-                backgroundColor: const Color(0xFFE0F2F1),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5F3),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  _record.isPendingAi
+                      ? s.pendingAiLabel
+                      : _record.localizedTypeLabel(s.isEnglish),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Color(0xFF1A7A6E),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
               Text(
-                timeStr,
-                style: const TextStyle(fontSize: 15, color: Colors.grey),
+                dateStr,
+                style: const TextStyle(fontSize: 16, color: Colors.grey),
               ),
               TextButton.icon(
-                onPressed: _isUpdatingDate ? null : _pickEventDate,
-                icon: const Icon(Icons.edit_calendar_outlined, size: 20),
-                label: const Text('修改日期', style: TextStyle(fontSize: 15)),
+                onPressed: () => _editDate(s),
+                icon: const Icon(Icons.event, size: 18),
+                label: Text(s.changeDate),
               ),
             ],
           ),
-          if (detectedDate != null &&
-              (detectedDate.year != dt.year ||
-                  detectedDate.month != dt.month ||
-                  detectedDate.day != dt.day)) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE0F2F1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
+          const SizedBox(height: 12),
+
+          if (photos.isNotEmpty) ...[
+            GestureDetector(
+              onTap: () => _openFullScreenPhotos(photos, _activePhotoIndex, s),
+              child: Stack(
                 children: [
-                  const Icon(Icons.auto_awesome,
-                      size: 18, color: Color(0xFF1A7A6E)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '检测到报告日期：${detectedDate.year}年${detectedDate.month}月${detectedDate.day}日',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: Color(0xFF005046),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      height: 280,
+                      width: double.infinity,
+                      color: Colors.grey.shade100,
+                      child: PageView.builder(
+                        itemCount: photos.length,
+                        onPageChanged: (i) =>
+                            setState(() => _activePhotoIndex = i),
+                        itemBuilder: (_, i) => Image.file(
+                          File(photos[i]),
+                          fit: BoxFit.cover,
+                        ),
                       ),
                     ),
                   ),
-                  TextButton(
-                    onPressed: _isUpdatingDate
-                        ? null
-                        : () => _updateEventTime(detectedDate),
-                    child: const Text('一键应用'),
-                  ),
+                  if (photos.length > 1)
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '${_activePhotoIndex + 1} / ${photos.length}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
-          ],
-          const SizedBox(height: 16),
-          if (hasImage) ...[
-            GestureDetector(
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) =>
-                      _FullScreenPhotoPage(filePath: r.rawFilePath!, title: title),
-                ),
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 280),
-                  child: Image.file(
-                    File(r.rawFilePath!),
-                    fit: BoxFit.cover,
-                    width: double.infinity,
-                  ),
-                ),
-              ),
-            ),
             const SizedBox(height: 6),
-            const Center(
+            Center(
               child: Text(
-                '点击图片可放大查看或转发原图',
-                style: TextStyle(fontSize: 13, color: Colors.grey),
+                s.tapPhotoToZoom,
+                style: const TextStyle(fontSize: 13, color: Colors.grey),
               ),
             ),
             const SizedBox(height: 16),
           ],
+
           Card(
-            margin: EdgeInsets.zero,
+            elevation: 0,
+            color: Colors.grey.shade50,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: Colors.grey.shade200),
+            ),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 4,
+                  Row(
                     children: [
-                      const Text(
-                        '记录正文',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF1A7A6E),
+                      Expanded(
+                        child: Text(
+                          s.recordContent,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1A7A6E),
+                          ),
                         ),
                       ),
-                      if (!_isEditingContent)
-                        Wrap(
-                          spacing: 4,
-                          children: [
-                            TextButton.icon(
-                              onPressed: _copyPlainContent,
-                              icon: const Icon(Icons.copy_outlined, size: 18),
-                              label: const Text('复制正文', style: TextStyle(fontSize: 15)),
-                            ),
-                            TextButton.icon(
-                              onPressed: () {
-                                _contentController.text = _record.content;
-                                setState(() => _isEditingContent = true);
-                              },
-                              icon: const Icon(Icons.edit_outlined, size: 18),
-                              label: const Text('修改错字', style: TextStyle(fontSize: 15)),
-                            ),
-                          ],
-                        ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: _record.content),
+                          );
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(s.copiedText)),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.copy, size: 16),
+                        label: Text(s.copy),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _editTitleAndContent(s),
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: Text(s.edit),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  if (_isEditingContent) ...[
-                    TextField(
-                      controller: _contentController,
-                      maxLines: null,
-                      minLines: 7,
-                      style: const TextStyle(fontSize: 17, height: 1.5),
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        hintText: '可直接修正 OCR 错别字或补充关键数值',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: _isSavingContent
-                                ? null
-                                : () => setState(() => _isEditingContent = false),
-                            child: const Text('取消', style: TextStyle(fontSize: 16)),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: _isSavingContent ? null : _saveContentEdit,
-                            icon: _isSavingContent
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Icon(Icons.check, size: 18),
-                            label: const Text('保存修改', style: TextStyle(fontSize: 16)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF1A7A6E),
-                              foregroundColor: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else
-                    SelectableText(
-                      r.content,
-                      style: const TextStyle(fontSize: 18, height: 1.6),
-                    ),
+                  SelectableText(
+                    _record.content,
+                    style: const TextStyle(fontSize: 17, height: 1.6),
+                  ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 32),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: () => _shareToExternalAiForVerify(s, photos),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 50),
+            ),
+            icon: const Icon(Icons.ios_share),
+            label: Text(
+              _record.isPendingAi
+                  ? (s.isEnglish ? 'Send to External AI' : '发给外部 AI 整理')
+                  : (s.isEnglish ? 'Verify with Other AI' : '发给其他 AI 核实 / 解读'),
+              style: const TextStyle(fontSize: 16),
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-class _FullScreenPhotoPage extends StatelessWidget {
-  final String filePath;
+class _FullScreenPhotoPage extends StatefulWidget {
+  final List<String> paths;
+  final int initialIndex;
   final String title;
-  const _FullScreenPhotoPage({required this.filePath, required this.title});
+
+  const _FullScreenPhotoPage({
+    required this.paths,
+    required this.initialIndex,
+    required this.title,
+  });
+
+  @override
+  State<_FullScreenPhotoPage> createState() => _FullScreenPhotoPageState();
+}
+
+class _FullScreenPhotoPageState extends State<_FullScreenPhotoPage> {
+  late int _index;
+  late PageController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex;
+    _controller = PageController(initialPage: widget.initialIndex);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -412,24 +571,32 @@ class _FullScreenPhotoPage extends StatelessWidget {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: const Text('原图查看'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.ios_share),
-            tooltip: '转发原图',
-            onPressed: () {
-              SharePlus.instance.share(
-                ShareParams(files: [XFile(filePath)], subject: title),
-              );
-            },
-          ),
-        ],
+        iconTheme: const IconThemeData(color: Colors.white),
+        titleTextStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+        ),
+        title: Text(
+          widget.paths.length > 1
+              ? '${widget.title} (${_index + 1}/${widget.paths.length})'
+              : widget.title,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
-      body: Center(
-        child: InteractiveViewer(
-          minScale: 0.5,
-          maxScale: 5.0,
-          child: Image.file(File(filePath)),
+      body: PageView.builder(
+        controller: _controller,
+        itemCount: widget.paths.length,
+        onPageChanged: (i) => setState(() => _index = i),
+        itemBuilder: (_, i) => InteractiveViewer(
+          minScale: 0.8,
+          maxScale: 4.5,
+          child: Center(
+            child: Image.file(
+              File(widget.paths[i]),
+              fit: BoxFit.contain,
+            ),
+          ),
         ),
       ),
     );

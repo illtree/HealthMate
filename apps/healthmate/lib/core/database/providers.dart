@@ -1,263 +1,395 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import '../models/health_record.dart';
+import '../l10n/app_strings.dart';
 import '../models/health_profile.dart';
-import 'record_dao.dart';
+import '../models/health_record.dart';
+import '../services/ai_vision_service.dart';
+import 'database_helper.dart';
 import 'profile_dao.dart';
+import 'record_dao.dart';
 
-const _lastProfileStorage = FlutterSecureStorage();
-const _lastProfileKey = 'healthmate_last_profile_id';
+const _secureStorage = FlutterSecureStorage();
+const _activeProfileIdKey = 'healthmate_active_profile_id';
+const _languagePrefKey = 'healthmate_language';
+const _aiConfigPrefKey = 'healthmate_ai_config';
+const _skipExternalAiGuidePrefKey = 'healthmate_skip_external_ai_guide';
 
-Future<String?> loadLastProfileId() =>
-    _lastProfileStorage.read(key: _lastProfileKey);
-
-Future<void> saveLastProfileId(String profileId) =>
-    _lastProfileStorage.write(key: _lastProfileKey, value: profileId);
-
-Future<void> clearLastProfileId() =>
-    _lastProfileStorage.delete(key: _lastProfileKey);
-
-/// 统一失效所有记录查询缓存（供新增/修改/删除记录后调用，确保“分享 -> 复制给 AI”同步最新数据）
-void invalidateRecordQueries(WidgetRef ref) {
-  ref.invalidate(recentRecordsProvider);
-  ref.invalidate(rangeRecordsProvider);
-}
-
-/// 统一失效档案与性别缓存
-void invalidateProfileQueries(WidgetRef ref) {
-  ref.invalidate(allProfilesProvider);
-  ref.invalidate(currentProfileProvider);
-  ref.invalidate(currentProfileGenderProvider);
-  ref.invalidate(allProfileGendersProvider);
-}
-
-/// 统一切换当前激活档案并持久化，同时刷新依赖数据
-Future<void> switchActiveProfile(WidgetRef ref, String profileId) async {
-  ref.read(currentProfileIdProvider.notifier).state = profileId;
-  ref.invalidate(currentProfileProvider);
-  ref.invalidate(currentProfileGenderProvider);
-  ref.invalidate(allProfileGendersProvider);
-  ref.invalidate(timelineProvider);
-  invalidateRecordQueries(ref);
-  await saveLastProfileId(profileId);
-}
-
-/// 清空当前激活档案状态（用于删除全部档案/清空数据后）
-Future<void> resetActiveProfile(WidgetRef ref) async {
-  ref.read(currentProfileIdProvider.notifier).state = null;
-  await clearLastProfileId();
-  invalidateProfileQueries(ref);
-  ref.invalidate(timelineProvider);
-  invalidateRecordQueries(ref);
-}
-
-// ─────────────────── DAO Providers ───────────────────
-
-final recordDaoProvider = Provider<HealthRecordDao>(
-  (ref) => HealthRecordDao(),
+/// 是否跳过外部 AI 分享前提示弹窗（勾选“不再提示”后持久化）
+final skipExternalAiGuideProvider =
+    StateNotifierProvider<SkipExternalAiGuideNotifier, bool>(
+  (ref) => SkipExternalAiGuideNotifier(),
 );
 
-final profileDaoProvider = Provider<HealthProfileDao>(
-  (ref) => HealthProfileDao(),
+class SkipExternalAiGuideNotifier extends StateNotifier<bool> {
+  SkipExternalAiGuideNotifier() : super(false) {
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await _secureStorage.read(key: _skipExternalAiGuidePrefKey);
+      if (raw == 'true') state = true;
+    } catch (_) {}
+  }
+
+  Future<void> setSkip(bool skip) async {
+    state = skip;
+    try {
+      if (skip) {
+        await _secureStorage.write(
+          key: _skipExternalAiGuidePrefKey,
+          value: 'true',
+        );
+      } else {
+        await _secureStorage.delete(key: _skipExternalAiGuidePrefKey);
+      }
+    } catch (_) {}
+  }
+}
+
+/// 记录最近一次已成功导入的剪贴板回复原文，跨页面同步隐藏重复导入横幅
+final lastImportedClipboardProvider = StateProvider<String?>((ref) => null);
+
+/// 当前语言偏好（跟随系统 / 中文 / English）
+final languageProvider = StateNotifierProvider<LanguageNotifier, AppLanguage>(
+  (ref) => LanguageNotifier(),
 );
 
-// ─────────────────── 当前档案 ───────────────────
+class LanguageNotifier extends StateNotifier<AppLanguage> {
+  LanguageNotifier() : super(AppLanguage.system) {
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await _secureStorage.read(key: _languagePrefKey);
+      if (raw != null) {
+        final match = AppLanguage.values.where((e) => e.name == raw);
+        if (match.isNotEmpty) state = match.first;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setLanguage(AppLanguage lang) async {
+    state = lang;
+    try {
+      await _secureStorage.write(key: _languagePrefKey, value: lang.name);
+    } catch (_) {}
+  }
+}
+
+/// 根据用户偏好与系统 Locale 计算当前语言文案字典
+final appStringsProvider = Provider<AppStrings>((ref) {
+  final lang = ref.watch(languageProvider);
+  final bool isEnglish;
+  switch (lang) {
+    case AppLanguage.en:
+      isEnglish = true;
+    case AppLanguage.zh:
+      isEnglish = false;
+    case AppLanguage.system:
+      final locale = WidgetsBinding.instance.platformDispatcher.locale;
+      isEnglish = locale.languageCode != 'zh';
+  }
+  return AppStrings(isEnglish: isEnglish);
+});
+
+/// 内置 AI 接口配置（本地加密存储；未配置 Key 时自动走免费外部 AI 流）
+final aiConfigProvider = StateNotifierProvider<AiConfigNotifier, AiConfig>(
+  (ref) => AiConfigNotifier(),
+);
+
+class AiConfigNotifier extends StateNotifier<AiConfig> {
+  AiConfigNotifier() : super(AiConfig.empty()) {
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await _secureStorage.read(key: _aiConfigPrefKey);
+      if (raw != null && raw.trim().isNotEmpty) {
+        state = AiConfig.fromJsonString(raw);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> saveConfig(AiConfig config) async {
+    state = config;
+    try {
+      await _secureStorage.write(
+        key: _aiConfigPrefKey,
+        value: config.toJsonString(),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearConfig() async {
+    state = AiConfig.empty();
+    try {
+      await _secureStorage.delete(key: _aiConfigPrefKey);
+    } catch (_) {}
+  }
+}
+
+final databaseHelperProvider = Provider<DatabaseHelper>((ref) {
+  return DatabaseHelper.instance;
+});
+
+final profileDaoProvider = Provider<HealthProfileDao>((ref) {
+  return HealthProfileDao(ref.watch(databaseHelperProvider));
+});
+
+final recordDaoProvider = Provider<HealthRecordDao>((ref) {
+  return HealthRecordDao(ref.watch(databaseHelperProvider));
+});
 
 final currentProfileIdProvider = StateProvider<String?>((ref) => null);
 
 final currentProfileProvider = FutureProvider<HealthProfile?>((ref) async {
-  final profileId = ref.watch(currentProfileIdProvider);
-  if (profileId == null) return null;
-  final dao = ref.read(profileDaoProvider);
-  return dao.getProfile(profileId);
+  final id = ref.watch(currentProfileIdProvider);
+  if (id == null) return null;
+  return ref.read(profileDaoProvider).getProfileById(id);
 });
 
 final currentProfileGenderProvider = FutureProvider<String?>((ref) async {
-  final profileId = ref.watch(currentProfileIdProvider);
-  if (profileId == null) return null;
-  final dao = ref.read(profileDaoProvider);
-  return dao.getProfileGender(profileId);
+  final id = ref.watch(currentProfileIdProvider);
+  if (id == null) return null;
+  return ref.read(profileDaoProvider).getProfileGender(id);
 });
 
 final allProfilesProvider = FutureProvider<List<HealthProfile>>((ref) async {
-  final dao = ref.read(profileDaoProvider);
-  return dao.getAllProfiles();
+  return ref.read(profileDaoProvider).getAllProfiles();
 });
 
-final allProfileGendersProvider =
-    FutureProvider<Map<String, String>>((ref) async {
-  final dao = ref.read(profileDaoProvider);
-  return dao.getAllProfileGenders();
-});
+Future<String?> loadPersistedActiveProfileId() async {
+  return _secureStorage.read(key: _activeProfileIdKey);
+}
 
-// ─────────────────── 时间轴 ───────────────────
+Future<String?> loadLastProfileId() => loadPersistedActiveProfileId();
 
-class TimelineNotifier extends AsyncNotifier<List<HealthRecord>> {
-  int _page = 0;
+Future<void> savePersistedActiveProfileId(String? profileId) async {
+  if (profileId == null || profileId.isEmpty) {
+    await _secureStorage.delete(key: _activeProfileIdKey);
+  } else {
+    await _secureStorage.write(key: _activeProfileIdKey, value: profileId);
+  }
+}
+
+Future<void> saveLastProfileId(String? profileId) =>
+    savePersistedActiveProfileId(profileId);
+
+void invalidateProfileQueries(WidgetRef ref) {
+  ref.invalidate(allProfilesProvider);
+  ref.invalidate(currentProfileProvider);
+  ref.invalidate(currentProfileGenderProvider);
+}
+
+void invalidateRecordQueries(WidgetRef ref) {
+  ref.invalidate(recentRecordsProvider);
+  ref.invalidate(allRecordsProvider);
+  ref.invalidate(recordsInRangeProvider);
+}
+
+Future<void> switchActiveProfile(WidgetRef ref, String profileId) async {
+  await savePersistedActiveProfileId(profileId);
+  ref.read(currentProfileIdProvider.notifier).state = profileId;
+  invalidateProfileQueries(ref);
+  invalidateRecordQueries(ref);
+}
+
+Future<void> resetActiveProfile(WidgetRef ref) async {
+  await savePersistedActiveProfileId(null);
+  ref.read(currentProfileIdProvider.notifier).state = null;
+  invalidateProfileQueries(ref);
+  invalidateRecordQueries(ref);
+}
+
+class TimelineNotifier
+    extends StateNotifier<AsyncValue<List<HealthRecord>>> {
+  final HealthRecordDao _dao;
+  final String? _profileId;
+
+  String _searchKeyword = '';
+  DateTime? _searchStartDate;
+  DateTime? _searchEndDate;
+
+  int _offset = 0;
+  static const int _pageSize = 20;
   bool _hasMore = true;
-  RecordType? _filterType;
-  String _keyword = '';
-  DateTime? _startDate;
-  DateTime? _endDate;
 
-  String get keyword => _keyword;
-  DateTime? get startDate => _startDate;
-  DateTime? get endDate => _endDate;
-  bool get hasActiveSearch =>
-      _keyword.trim().isNotEmpty || _startDate != null || _endDate != null;
-
-  @override
-  Future<List<HealthRecord>> build() async {
-    _page = 0;
-    _hasMore = true;
-    return _loadPage();
-  }
-
-  Future<List<HealthRecord>> _loadPage() async {
-    final profileId = ref.read(currentProfileIdProvider);
-    if (profileId == null) return [];
-
-    final dao = ref.read(recordDaoProvider);
-    final records = await dao.getTimelinePage(
-      profileId: profileId,
-      page: _page,
-      filterType: _filterType,
-      keyword: _keyword,
-      startDate: _startDate,
-      endDate: _endDate,
-    );
-
-    if (records.length < HealthRecordDao.pageSize) {
-      _hasMore = false;
+  TimelineNotifier(this._dao, this._profileId)
+      : super(const AsyncValue.loading()) {
+    if (_profileId != null) {
+      loadInitial();
+    } else {
+      state = const AsyncValue.data([]);
     }
-    return records;
   }
 
-  Future<void> loadMore() async {
-    if (!_hasMore) return;
-    final current = state.valueOrNull ?? [];
-    _page++;
-    final next = await _loadPage();
-    state = AsyncData([...current, ...next]);
-  }
-
-  Future<void> refresh() async {
-    _page = 0;
-    _hasMore = true;
-    state = const AsyncLoading();
-    state = AsyncData(await _loadPage());
-  }
-
-  Future<void> setFilter(RecordType? type) async {
-    _filterType = type;
-    await refresh();
-  }
+  bool get hasMore => _hasMore;
+  String get searchKeyword => _searchKeyword;
+  DateTime? get searchStartDate => _searchStartDate;
+  DateTime? get searchEndDate => _searchEndDate;
+  bool get hasActiveFilters =>
+      _searchKeyword.isNotEmpty ||
+      _searchStartDate != null ||
+      _searchEndDate != null;
 
   Future<void> setSearchFilters({
     String? keyword,
     DateTime? startDate,
     DateTime? endDate,
-    bool updateDateRange = false,
   }) async {
-    if (keyword != null) {
-      _keyword = keyword;
-    }
-    if (updateDateRange) {
-      _startDate = startDate;
-      _endDate = endDate;
-    }
-    await refresh();
+    _searchKeyword = (keyword ?? '').trim();
+    _searchStartDate = startDate;
+    _searchEndDate = endDate;
+    await loadInitial();
   }
 
-  Future<void> clearSearchFilters() async {
-    _keyword = '';
-    _startDate = null;
-    _endDate = null;
-    _filterType = null;
-    await refresh();
+  Future<void> setSearchKeyword(String keyword) async {
+    _searchKeyword = keyword.trim();
+    await loadInitial();
   }
 
-  bool get hasMore => _hasMore;
+  Future<void> setDateRange(DateTime? startDate, DateTime? endDate) async {
+    _searchStartDate = startDate;
+    _searchEndDate = endDate;
+    await loadInitial();
+  }
 
-  void prependRecord(HealthRecord record) {
-    if (hasActiveSearch) {
-      refresh();
+  Future<void> resetFilters() async {
+    _searchKeyword = '';
+    _searchStartDate = null;
+    _searchEndDate = null;
+    await loadInitial();
+  }
+
+  Future<void> loadInitial() async {
+    final pid = _profileId;
+    if (pid == null) {
+      state = const AsyncValue.data([]);
       return;
     }
+
+    state = const AsyncValue.loading();
+    _offset = 0;
+    _hasMore = true;
+
+    try {
+      final records = hasActiveFilters
+          ? await _dao.searchRecords(
+              profileId: pid,
+              keyword: _searchKeyword,
+              startDate: _searchStartDate,
+              endDate: _searchEndDate,
+              limit: _pageSize,
+              offset: 0,
+            )
+          : await _dao.getRecords(
+              profileId: pid,
+              limit: _pageSize,
+              offset: 0,
+            );
+      _offset = records.length;
+      _hasMore = records.length == _pageSize;
+      state = AsyncValue.data(records);
+    } catch (e, st) {
+      state = AsyncValue.error(e, st);
+    }
+  }
+
+  Future<void> loadMore() async {
+    final pid = _profileId;
+    if (pid == null || !_hasMore) return;
     final current = state.valueOrNull ?? [];
-    final updated = [record, ...current]
-      ..sort((a, b) => b.eventTime.compareTo(a.eventTime));
-    state = AsyncData(updated);
+
+    try {
+      final more = hasActiveFilters
+          ? await _dao.searchRecords(
+              profileId: pid,
+              keyword: _searchKeyword,
+              startDate: _searchStartDate,
+              endDate: _searchEndDate,
+              limit: _pageSize,
+              offset: _offset,
+            )
+          : await _dao.getRecords(
+              profileId: pid,
+              limit: _pageSize,
+              offset: _offset,
+            );
+      _offset += more.length;
+      _hasMore = more.length == _pageSize;
+      state = AsyncValue.data([...current, ...more]);
+    } catch (_) {}
+  }
+
+  Future<void> refresh() => loadInitial();
+
+  void prependRecord(HealthRecord record) {
+    final current = state.valueOrNull ?? [];
+    state = AsyncValue.data([record, ...current]);
   }
 
   void removeRecord(String id) {
     final current = state.valueOrNull ?? [];
-    state = AsyncData(current.where((r) => r.id != id).toList());
+    state = AsyncValue.data(current.where((r) => r.id != id).toList());
   }
 }
 
-final timelineProvider =
-    AsyncNotifierProvider<TimelineNotifier, List<HealthRecord>>(
-  TimelineNotifier.new,
-);
-
-// ─────────────────── 导出查询 ───────────────────
-
-final recentRecordsProvider =
-    FutureProvider.family<List<HealthRecord>, int>((ref, days) async {
+final timelineProvider = StateNotifierProvider<TimelineNotifier,
+    AsyncValue<List<HealthRecord>>>((ref) {
+  final dao = ref.watch(recordDaoProvider);
   final profileId = ref.watch(currentProfileIdProvider);
-  if (profileId == null) return [];
-  final dao = ref.read(recordDaoProvider);
-  return dao.getRecentRecords(profileId: profileId, days: days);
+  return TimelineNotifier(dao, profileId);
 });
 
-class RecordRangeQuery {
-  final int? lastDays;
-  final DateTime? startDay;
-  final DateTime? endDay;
+final recentRecordsProvider = FutureProvider<List<HealthRecord>>((ref) async {
+  final pid = ref.watch(currentProfileIdProvider);
+  if (pid == null) return [];
+  return ref.read(recordDaoProvider).getRecentRecords(
+        profileId: pid,
+        days: 90,
+        limit: 100,
+      );
+});
 
-  const RecordRangeQuery.days(int days)
-      : lastDays = days,
-        startDay = null,
-        endDay = null;
+final allRecordsProvider = FutureProvider<List<HealthRecord>>((ref) async {
+  final pid = ref.watch(currentProfileIdProvider);
+  if (pid == null) return [];
+  return ref.read(recordDaoProvider).exportAll(pid);
+});
 
-  const RecordRangeQuery.all()
-      : lastDays = null,
-        startDay = null,
-        endDay = null;
+typedef RecordRangeRequest = ({
+  String profileId,
+  int days,
+  String? customStartIso,
+  String? customEndIso,
+});
 
-  RecordRangeQuery.custom(DateTime start, DateTime end)
-      : lastDays = null,
-        startDay = DateTime(start.year, start.month, start.day),
-        endDay = DateTime(end.year, end.month, end.day);
-
-  @override
-  bool operator ==(Object other) =>
-      other is RecordRangeQuery &&
-      other.lastDays == lastDays &&
-      other.startDay == startDay &&
-      other.endDay == endDay;
-
-  @override
-  int get hashCode => Object.hash(lastDays, startDay, endDay);
-}
-
-final rangeRecordsProvider =
-    FutureProvider.family<List<HealthRecord>, RecordRangeQuery>((ref, query) async {
-  final profileId = ref.watch(currentProfileIdProvider);
-  if (profileId == null) return [];
+final recordsInRangeProvider =
+    FutureProvider.family<List<HealthRecord>, RecordRangeRequest>(
+        (ref, req) async {
   final dao = ref.read(recordDaoProvider);
-  if (query.lastDays != null) {
-    final since = DateTime.now().subtract(Duration(days: query.lastDays!));
-    return dao.getRecordsInRange(profileId: profileId, start: since, limit: 30);
-  }
-  if (query.startDay != null || query.endDay != null) {
-    return dao.getRecordsInRange(
-      profileId: profileId,
-      start: query.startDay,
-      end: query.endDay,
-      limit: 50,
+  if (req.customStartIso != null || req.customEndIso != null) {
+    final start =
+        req.customStartIso != null ? DateTime.parse(req.customStartIso!) : null;
+    final end =
+        req.customEndIso != null ? DateTime.parse(req.customEndIso!) : null;
+    return dao.searchRecords(
+      profileId: req.profileId,
+      startDate: start,
+      endDate: end,
+      limit: 500,
     );
   }
-  return dao.getRecordsInRange(profileId: profileId, limit: 50);
+  if (req.days <= 0) {
+    return dao.exportAll(req.profileId);
+  }
+  return dao.getRecentRecords(
+    profileId: req.profileId,
+    days: req.days,
+    limit: 500,
+  );
 });

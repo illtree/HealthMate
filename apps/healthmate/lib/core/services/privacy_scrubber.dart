@@ -1,0 +1,104 @@
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'package:image/image.dart' as img;
+
+/// 医疗文本隐私脱敏与图片后台安全缩放（无离线 OCR）
+class PrivacyScrubber {
+  static final _noisyPairRegex = RegExp(
+    r'(?:患者姓名|患者性别|Patient\s*Name|Name|姓\s*名|性\s*别|年\s*龄|患者类型|病人号|门诊号|住院号|病历号|就诊号|检查号|样本号|条码号|流水号|标本编号|床号|现\s*住\s*址|家庭住址|通讯地址|住\s*址|工作\s*单位|单位名称?|邮\s*编|联系电话|电\s*话|手\s*机|手机号|Phone|Tel|Address|ID\s*No|身份证号|医保卡号|就诊卡号|卡号|申请医师|申请医生|送检医师|送检医生|检查技师|检验者|审核者|操作者|报告医师|Physician|Doctor|打印时间|Print\s*Time|预约方式)'
+    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,10}\s*[:：])).)*',
+    caseSensitive: false,
+  );
+
+  static final _hospitalPhraseRegex = RegExp(
+    r'[（(]?[\u4e00-\u9fa5]{2,16}(?:附属|中心|人民|第[一二三四]|中医|妇幼|儿童|口腔|肿瘤)?(?:医院|卫生院|医学中心)[）)]?',
+  );
+
+  static final _phoneRegex = RegExp(r'\b1[3-9]\d{9}\b');
+
+  static final _promoLineRegex = RegExp(
+    r'(?:公众号|生活号|微信关注|官网预约|自助机预约|扫码看影像|仅供临床参考|本报告仅对|此报告仅对|预约方式\s*[:：])',
+  );
+
+  /// 剔除患者姓名、电话、住址、卡号、医生签名与医院广告页脚，保留核心检验/检查/诊断正文
+  static String stripIrrelevantReportFields(
+    String rawText, {
+    String? patientName,
+  }) {
+    if (rawText.trim().isEmpty) return '';
+    var text = rawText
+        .replaceAll(r'\n', '\n')
+        .replaceAllMapped(
+          RegExp(r'([。；;，,：:])\s*n([\u4e00-\u9fa5])'),
+          (m) => '${m.group(1)}\n${m.group(2)}',
+        );
+
+    final cleanName = patientName?.trim() ?? '';
+    if (cleanName.length >= 2 &&
+        cleanName != '本人' &&
+        cleanName.toLowerCase() != 'me') {
+      text = text.replaceAll(cleanName, '');
+    }
+
+    final kept = <String>[];
+    for (final rawLine in text.split(RegExp(r'[\r\n]+'))) {
+      var line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (_promoLineRegex.hasMatch(line)) continue;
+
+      line = line
+          .replaceAll(_noisyPairRegex, ' ')
+          .replaceAll(_phoneRegex, ' ')
+          .replaceAll(_hospitalPhraseRegex, ' ')
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trim();
+
+      if (line.isEmpty || RegExp(r'^[()（）\s·、:：\-]+$').hasMatch(line)) {
+        continue;
+      }
+      kept.add(line);
+    }
+
+    return kept.join('\n').trim();
+  }
+
+  /// 同步压缩图片字节至最长边 <= 1600px JPEG（可在单元测试与 Isolate 中直接调用）
+  static Uint8List? compressImageBytesSync(Uint8List bytes) {
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return null;
+    var oriented = img.bakeOrientation(decoded);
+    final maxSide = math.max(oriented.width, oriented.height);
+    if (maxSide > 1600) {
+      if (oriented.width >= oriented.height) {
+        oriented = img.copyResize(
+          oriented,
+          width: 1600,
+          interpolation: img.Interpolation.linear,
+        );
+      } else {
+        oriented = img.copyResize(
+          oriented,
+          height: 1600,
+          interpolation: img.Interpolation.linear,
+        );
+      }
+    }
+    return Uint8List.fromList(img.encodeJpg(oriented, quality: 85));
+  }
+
+  /// 在后台 Isolate 读取并压缩单张照片，避免阻塞 UI 主线程
+  static Future<Uint8List?> resizePhotoForAiIsolate(String filePath) async {
+    try {
+      return await Isolate.run(() {
+        final file = File(filePath);
+        if (!file.existsSync()) return null;
+        final bytes = file.readAsBytesSync();
+        return compressImageBytesSync(bytes);
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+}

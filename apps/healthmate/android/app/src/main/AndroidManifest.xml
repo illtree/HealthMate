@@ -39,6 +39,7 @@
     </queries>
 
     <application
+        android:largeHeap="true"
         android:label="健康助手"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
@@ -49,7 +50,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/LaunchTheme"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -82,6 +83,15 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"/>
+        </provider>
+            <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.healthmate.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/healthmate_file_paths" />
         </provider>
     </application>
 </manifest>

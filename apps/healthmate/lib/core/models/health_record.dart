@@ -6,8 +6,8 @@ enum RecordSource {
   photo,       // 拍照
   voice,       // 语音输入
   text,        // 文字输入
-  aiResponse,  // AI回复（粘贴回来的）
-  device,      // 设备数据（血糖仪等，v0.4）
+  aiResponse,  // AI回复
+  device,      // 设备数据
 }
 
 /// 记录类型
@@ -22,23 +22,26 @@ enum RecordType {
 }
 
 /// 核心健康记录 - 所有记录的统一数据模型
-///
-/// 双时间戳设计：
-/// - [eventTime]：健康事件实际发生的时间（用户可修改，默认为录入时间）
-/// - [uploadTime]：录入App的时间（系统自动，不可修改）
 class HealthRecord {
+  static const String kStructuredPhotoPathsKey = 'photo_paths';
+  static const String kStructuredCustomTitleKey = 'custom_title';
+  static const String kStructuredDocIdsKey = 'doc_ids';
+  static const String kStructuredPageNumKey = 'page_num';
+  static const String kStructuredPageTotalKey = 'page_total';
+  static const String kStructuredPendingAiKey = 'pending_ai';
+
   final String id;
-  final String profileId;      // 所属用户档案
-  final DateTime eventTime;    // 事件发生时间（可由用户指定）
-  final DateTime uploadTime;   // 录入时间（系统自动）
+  final String profileId;
+  final DateTime eventTime;
+  final DateTime uploadTime;
   final RecordSource source;
   final RecordType type;
-  final String content;        // 主要文字内容（OCR/STT/手动输入）
-  final String? rawFilePath;   // 原始文件路径（照片/音频），永久保留
-  final Map<String, dynamic> structured; // 结构化提取字段
+  final String content;
+  final String? rawFilePath;
+  final Map<String, dynamic> structured;
   final List<String> tags;
   final bool isArchived;
-  final bool isDeleted;        // 软删除
+  final bool isDeleted;
   final DateTime? deletedAt;
 
   const HealthRecord({
@@ -57,13 +60,12 @@ class HealthRecord {
     this.deletedAt,
   });
 
-  /// 创建新记录（自动生成ID和uploadTime）
   factory HealthRecord.create({
     required String profileId,
     required RecordSource source,
     required RecordType type,
     required String content,
-    DateTime? eventTime,  // 不传则默认为当前时间
+    DateTime? eventTime,
     String? rawFilePath,
     Map<String, dynamic>? structured,
     List<String>? tags,
@@ -83,33 +85,117 @@ class HealthRecord {
     );
   }
 
-  /// 用于时间轴显示的摘要（最多50字）
-  String get summary {
-    if (content.length <= 50) return content;
-    return '${content.substring(0, 50)}...';
+  /// 是否属于“已保存原图但尚未经过 AI 整理”的记录
+  bool get isPendingAi => structured[kStructuredPendingAiKey] == true;
+
+  /// 该条记录关联的全部原图本地路径（兼容单图 rawFilePath 与多页 photo_paths）
+  List<String> get photoPaths {
+    final result = <String>[];
+    final seen = <String>{};
+    void addPath(String? raw) {
+      final path = raw?.trim();
+      if (path != null && path.isNotEmpty && seen.add(path)) {
+        result.add(path);
+      }
+    }
+
+    addPath(rawFilePath);
+    final extra = structured[kStructuredPhotoPathsKey];
+    if (extra is List) {
+      for (final item in extra) {
+        addPath(item?.toString());
+      }
+    }
+    return List<String>.unmodifiable(result);
   }
 
-  /// 来源的中文显示名
+  int get photoCount => photoPaths.length;
+
+  String? get customTitle {
+    final title = structured[kStructuredCustomTitleKey]?.toString().trim();
+    return (title != null && title.isNotEmpty) ? title : null;
+  }
+
+  List<String> get storedDocIds {
+    final raw = structured[kStructuredDocIdsKey];
+    if (raw is List) {
+      return raw
+          .map((e) => e?.toString().trim().toUpperCase() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+    return const [];
+  }
+
+  int? get storedPageNumber {
+    final raw = structured[kStructuredPageNumKey];
+    if (raw is int) return raw;
+    return int.tryParse(raw?.toString() ?? '');
+  }
+
+  int? get storedPageTotal {
+    final raw = structured[kStructuredPageTotalKey];
+    if (raw is int) return raw;
+    return int.tryParse(raw?.toString() ?? '');
+  }
+
+  String get summary {
+    final flat = content.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (flat.length <= 50) return flat;
+    return '${flat.substring(0, 50)}...';
+  }
+
   String get sourceLabel {
     switch (source) {
-      case RecordSource.photo:      return '📷 拍照';
-      case RecordSource.voice:      return '🎙️ 语音';
-      case RecordSource.text:       return '✏️ 文字';
-      case RecordSource.aiResponse: return '🤖 AI回复';
-      case RecordSource.device:     return '📱 设备';
+      case RecordSource.photo:
+        return '📷 拍照';
+      case RecordSource.voice:
+        return '🎙️ 语音';
+      case RecordSource.text:
+        return '✏️ 文字';
+      case RecordSource.aiResponse:
+        return '🤖 AI回复';
+      case RecordSource.device:
+        return '📱 设备';
     }
   }
 
-  /// 类型的中文显示名
-  String get typeLabel {
+  String get typeLabel => localizedTypeLabel(false);
+
+  String localizedTypeLabel(bool isEnglish) {
+    if (isEnglish) {
+      switch (type) {
+        case RecordType.report:
+          return 'Lab / Imaging Report';
+        case RecordType.medicalNote:
+          return 'Clinic / Discharge Note';
+        case RecordType.prescription:
+          return 'Prescription / Meds';
+        case RecordType.symptom:
+          return 'Symptom Note';
+        case RecordType.medication:
+          return 'Medication Log';
+        case RecordType.aiReply:
+          return 'AI Reply';
+        case RecordType.other:
+          return 'Other';
+      }
+    }
     switch (type) {
-      case RecordType.report:       return '检查报告';
-      case RecordType.prescription: return '处方';
-      case RecordType.medicalNote:  return '病历';
-      case RecordType.symptom:      return '体感日记';
-      case RecordType.medication:   return '用药记录';
-      case RecordType.aiReply:      return 'AI建议';
-      case RecordType.other:        return '其他';
+      case RecordType.report:
+        return '检查报告';
+      case RecordType.medicalNote:
+        return '门诊/出院记录';
+      case RecordType.prescription:
+        return '处方/用药';
+      case RecordType.symptom:
+        return '体感日记';
+      case RecordType.medication:
+        return '用药记录';
+      case RecordType.aiReply:
+        return 'AI 建议';
+      case RecordType.other:
+        return '其他';
     }
   }
 
@@ -117,6 +203,7 @@ class HealthRecord {
     String? content,
     DateTime? eventTime,
     RecordType? type,
+    String? rawFilePath,
     List<String>? tags,
     Map<String, dynamic>? structured,
     bool? isArchived,
@@ -131,7 +218,7 @@ class HealthRecord {
       source: source,
       type: type ?? this.type,
       content: content ?? this.content,
-      rawFilePath: rawFilePath,
+      rawFilePath: rawFilePath ?? this.rawFilePath,
       structured: structured ?? this.structured,
       tags: tags ?? this.tags,
       isArchived: isArchived ?? this.isArchived,
@@ -168,8 +255,10 @@ class HealthRecord {
       type: RecordType.values.byName(map['type'] as String),
       content: map['content'] as String,
       rawFilePath: map['raw_file_path'] as String?,
-      structured: map['structured'] != null && (map['structured'] as String).isNotEmpty
-          ? Map<String, dynamic>.from(jsonDecode(map['structured'] as String) as Map)
+      structured: map['structured'] != null &&
+              (map['structured'] as String).isNotEmpty
+          ? Map<String, dynamic>.from(
+              jsonDecode(map['structured'] as String) as Map)
           : {},
       tags: (map['tags'] as String).isEmpty
           ? []

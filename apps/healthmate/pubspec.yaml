@@ -1,11 +1,11 @@
 name: healthmate
-description: 个人健康医疗助手 - 本地加密存储 + AI问询上下文生成器
+description: HealthMate - 本地加密健康档案与 AI 双引擎助手
 publish_to: 'none'
-version: 0.3.5+6
+version: 0.5.7+16
 
 environment:
-  sdk: '>=3.0.0 <4.0.0'
-  flutter: '>=3.10.0'
+  sdk: '>=3.12.0 <4.0.0'
+  flutter: '>=3.44.0'
 
 dependencies:
   flutter:
@@ -15,19 +15,17 @@ dependencies:
   flutter_riverpod: ^2.5.1
   riverpod_annotation: ^2.3.5
 
-  # 本地数据库（加密）
+  # 本地数据库（SQLCipher 加密）
   sqflite: ^2.3.3
   sqflite_sqlcipher: ^2.1.0
   path: ^1.9.0
 
-  # 安全存储（密钥）
+  # 安全存储（API Key / 语言偏好 / 数据库密钥）
   flutter_secure_storage: ^9.0.0
 
-  # OCR - Google ML Kit（离线）与图像预处理
-  google_mlkit_text_recognition: ^0.13.0
+  # 图像方向修正与后台压缩（无离线 OCR）
   image: ^4.3.0
 
-  # 语音输入 STT - Google ML Kit（离线）
   # 语音输出 TTS
   flutter_tts: ^4.0.2
 
@@ -69,4 +67,3 @@ flutter:
   assets:
     - assets/images/
     - assets/icons/
-  # fonts: 字体文件将在后续版本添加（NotoSansSC）

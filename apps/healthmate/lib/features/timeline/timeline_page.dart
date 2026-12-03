@@ -1,19 +1,22 @@
-import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
+import '../../core/l10n/app_strings.dart';
+import '../../core/models/health_profile.dart';
 import '../../core/models/health_record.dart';
+import '../../core/services/ai_export_formatter.dart';
+import '../../core/services/ai_vision_service.dart';
+import '../../core/services/external_share_service.dart';
 import '../../core/services/medical_text_extractor.dart';
+import '../../core/services/privacy_scrubber.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
-import '../settings/settings_page.dart';
-import '../voice/voice_page.dart';
-import '../voice/voice_service.dart';
 import '../capture/capture_page.dart';
 import 'record_detail_page.dart';
 
-enum _TimelineDatePreset { all, days90, year1, custom }
+enum _DateFilter { all, days90, year1, custom }
 
-/// 时间轴主页面（默认按时间由近到远排序，支持关键字与时间区间检索）
 class TimelinePage extends ConsumerStatefulWidget {
   const TimelinePage({super.key});
 
@@ -21,29 +24,47 @@ class TimelinePage extends ConsumerStatefulWidget {
   ConsumerState<TimelinePage> createState() => _TimelinePageState();
 }
 
-class _TimelinePageState extends ConsumerState<TimelinePage> {
-  final _scrollController = ScrollController();
+class _TimelinePageState extends ConsumerState<TimelinePage>
+    with WidgetsBindingObserver {
   final _searchController = TextEditingController();
-  Timer? _searchDebounce;
-  _TimelineDatePreset _datePreset = _TimelineDatePreset.all;
-  DateTimeRange? _customRange;
-  String? _speakingRecordId;
+  final _scrollController = ScrollController();
+
+  _DateFilter _dateFilter = _DateFilter.all;
+  DateTime? _customStart;
+  DateTime? _customEnd;
+
+  bool _isBatchOrganizing = false;
+  bool _isImportingClipboard = false;
+  String? _detectedClipboardReply;
+  String _lastCheckedClipboard = '';
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkClipboard());
   }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
-  /// 滚动到底部时自动加载更多（无限滚动）
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkClipboard();
+      // Android 10+ 窗口焦点获取晚于 onResume，延迟补检一次避免漏读剪贴板
+      Future.delayed(const Duration(milliseconds: 450), () {
+        if (mounted) _checkClipboard();
+      });
+    }
+  }
+
   void _onScroll() {
     if (_scrollController.position.pixels >=
         _scrollController.position.maxScrollExtent - 200) {
@@ -51,348 +72,1329 @@ class _TimelinePageState extends ConsumerState<TimelinePage> {
     }
   }
 
-  Future<void> _onRefresh() async {
-    await ref.read(timelineProvider.notifier).refresh();
+  Future<void> _checkClipboard() async {
+    if (_isImportingClipboard) return;
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final raw = data?.text?.trim() ?? '';
+      if (raw.isEmpty ||
+          raw == _lastCheckedClipboard ||
+          raw == ref.read(lastImportedClipboardProvider)) {
+        return;
+      }
+      _lastCheckedClipboard = raw;
+
+      final looksLikeImport = raw.contains('HEALTHMATE_IMPORT') ||
+          raw.contains('【报告校对') ||
+          (raw.contains('{') && raw.contains('"reports"'));
+      if (!looksLikeImport) return;
+
+      final parsed = AiExportFormatter.parseExternalAiResponse(raw);
+      if (parsed.hasReports && mounted) {
+        setState(() => _detectedClipboardReply = raw);
+      }
+    } catch (_) {}
   }
 
-  void _onKeywordChanged(String value) {
-    setState(() {});
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 280), () {
-      if (!mounted) return;
-      ref.read(timelineProvider.notifier).setSearchFilters(keyword: value);
-    });
-  }
-
-  Future<void> _selectDatePreset(_TimelineDatePreset preset) async {
-    final now = DateTime.now();
-    if (preset == _TimelineDatePreset.custom) {
+  Future<void> _applyDateFilter(_DateFilter filter) async {
+    if (filter == _DateFilter.custom) {
+      final now = DateTime.now();
       final picked = await showDateRangePicker(
         context: context,
-        firstDate: DateTime(2000),
-        lastDate: now,
-        initialDateRange: _customRange ??
-            DateTimeRange(
-              start: now.subtract(const Duration(days: 90)),
-              end: now,
-            ),
-        helpText: '选择记录时间范围',
-        saveText: '确定',
+        firstDate: DateTime(1990),
+        lastDate: DateTime(now.year, now.month, now.day),
+        initialDateRange: _customStart != null && _customEnd != null
+            ? DateTimeRange(start: _customStart!, end: _customEnd!)
+            : DateTimeRange(
+                start: now.subtract(const Duration(days: 90)),
+                end: now,
+              ),
       );
       if (picked == null || !mounted) return;
       setState(() {
-        _datePreset = _TimelineDatePreset.custom;
-        _customRange = picked;
+        _dateFilter = _DateFilter.custom;
+        _customStart = picked.start;
+        _customEnd = picked.end;
       });
       await ref.read(timelineProvider.notifier).setSearchFilters(
-            updateDateRange: true,
+            keyword: _searchController.text,
             startDate: picked.start,
             endDate: picked.end,
           );
       return;
     }
 
-    setState(() => _datePreset = preset);
+    setState(() => _dateFilter = filter);
+    final now = DateTime.now();
     DateTime? start;
-    DateTime? end;
-    if (preset == _TimelineDatePreset.days90) {
+    if (filter == _DateFilter.days90) {
       start = now.subtract(const Duration(days: 90));
-    } else if (preset == _TimelineDatePreset.year1) {
-      start = now.subtract(const Duration(days: 365));
+    } else if (filter == _DateFilter.year1) {
+      start = DateTime(now.year - 1, now.month, now.day);
     }
     await ref.read(timelineProvider.notifier).setSearchFilters(
-          updateDateRange: true,
+          keyword: _searchController.text,
           startDate: start,
-          endDate: end,
+          endDate: null,
         );
   }
 
-  Future<void> _resetSearch() async {
-    _searchDebounce?.cancel();
+  Future<void> _resetFilters() async {
     _searchController.clear();
     setState(() {
-      _datePreset = _TimelineDatePreset.all;
-      _customRange = null;
+      _dateFilter = _DateFilter.all;
+      _customStart = null;
+      _customEnd = null;
     });
-    await ref.read(timelineProvider.notifier).clearSearchFilters();
+    await ref.read(timelineProvider.notifier).resetFilters();
   }
 
-  String _formatChipDate(DateTime d) =>
-      '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  Future<void> _batchOrganizePendingWithApi(
+    List<HealthRecord> pendingRecords,
+    AiConfig aiConfig,
+    AppStrings s,
+  ) async {
+    if (_isBatchOrganizing) return;
+    final profileId = await ensureActiveProfileId(context, ref);
+    if (profileId == null || !mounted) return;
 
-  @override
-  Widget build(BuildContext context) {
-    final timelineAsync = ref.watch(timelineProvider);
-    final notifier = ref.read(timelineProvider.notifier);
-    final hasSearch = notifier.hasActiveSearch ||
-        _searchController.text.trim().isNotEmpty ||
-        _datePreset != _TimelineDatePreset.all;
+    final photoPaths = <String>[];
+    for (final rec in pendingRecords) {
+      for (final path in rec.photoPaths) {
+        if (File(path).existsSync() && !photoPaths.contains(path)) {
+          photoPaths.add(path);
+        }
+      }
+    }
+    if (photoPaths.isEmpty) return;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('健康记录'),
-        actions: const [
-          ProfileSwitcherButton(),
-        ],
+    setState(() => _isBatchOrganizing = true);
+    try {
+      final jpegPhotos = <Uint8List>[];
+      for (final path in photoPaths) {
+        final bytes = await PrivacyScrubber.resizePhotoForAiIsolate(path);
+        if (bytes != null) jpegPhotos.add(bytes);
+      }
+      if (jpegPhotos.isEmpty) {
+        throw Exception(s.isEnglish ? 'No readable photos' : '未能读取照片');
+      }
+
+      final profile = ref.read(currentProfileProvider).valueOrNull;
+      final result = await AiVisionService().analyzeMedicalPhotos(
+        config: aiConfig,
+        jpegPhotos: jpegPhotos,
+        patientName: profile?.name,
+        isEnglish: s.isEnglish,
+      );
+
+      final dao = ref.read(recordDaoProvider);
+      for (final rec in pendingRecords) {
+        await dao.softDelete(rec.id);
+      }
+      for (final r in result.reports) {
+        final paths = r.photoIndices
+            .where((i) => i >= 0 && i < photoPaths.length)
+            .map((i) => photoPaths[i])
+            .toList(growable: false);
+        final usedPaths = paths.isNotEmpty ? paths : <String>[photoPaths.first];
+
+        final structured = <String, dynamic>{};
+        if (usedPaths.length > 1) {
+          structured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
+        }
+        if (r.title.trim().isNotEmpty) {
+          structured[HealthRecord.kStructuredCustomTitleKey] = r.title.trim();
+        }
+        final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
+          r.content,
+          patientName: profile?.name,
+        );
+
+        await dao.insert(HealthRecord.create(
+          profileId: profileId,
+          source: RecordSource.photo,
+          type: r.type,
+          content: scrubbed.isEmpty ? r.content : scrubbed,
+          eventTime: r.eventDate ?? DateTime.now(),
+          rawFilePath: usedPaths.first,
+          structured: structured,
+        ));
+      }
+
+      await ref.read(timelineProvider.notifier).refresh();
+      invalidateRecordQueries(ref);
+      final mergedSuggestions = AiExportFormatter.mergeProfileSuggestions(
+        fromAi: result.profileSuggestions,
+        visionReports: result.reports,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.isEnglish
+                ? 'AI organized ${result.reports.length} record(s)'
+                : 'AI 已完成补全，生成 ${result.reports.length} 条记录'),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+        if (mergedSuggestions.isNotEmpty && profile != null) {
+          await _promptApplySuggestions(profile, mergedSuggestions, s);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        final useExternal = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(s.isEnglish ? 'AI Organize Failed' : 'AI 整理失败'),
+            content: Text(
+              s.isEnglish
+                  ? 'Error: $e\n\nPlease check your AI model (e.g. deepseek-flash for vision), quota, or network. You can also send these photos to an external AI.'
+                  : '原因：$e\n\n请检查模型名（DeepSeek 识图请用 deepseek-flash）、余额或网络，也可直接改发给外部 AI 处理。',
+              style: const TextStyle(fontSize: 14, height: 1.5),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(s.cancel),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Use External AI' : '改发给外部 AI'),
+              ),
+            ],
+          ),
+        );
+        if (useExternal == true && mounted) {
+          await _sendPendingToExternalAi(pendingRecords, s);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isBatchOrganizing = false);
+    }
+  }
+
+  Future<void> _sendPendingToExternalAi(
+    List<HealthRecord> pendingRecords,
+    AppStrings s,
+  ) async {
+    final photoPaths = <String>[];
+    for (final rec in pendingRecords) {
+      for (final path in rec.photoPaths) {
+        if (File(path).existsSync() && !photoPaths.contains(path)) {
+          photoPaths.add(path);
+        }
+      }
+    }
+    if (photoPaths.isEmpty) return;
+    final profile = ref.read(currentProfileProvider).valueOrNull;
+    final prompt = AiExportFormatter.buildBatchCapturePrompt(
+      photoCount: photoPaths.length,
+      patientName: profile?.name,
+      isEnglish: s.isEnglish,
+    );
+    await Clipboard.setData(ClipboardData(text: prompt));
+    if (!mounted) return;
+
+    bool? shouldShare = true;
+    final skipGuide = ref.read(skipExternalAiGuideProvider);
+    if (!skipGuide) {
+      var dontShowAgain = false;
+      shouldShare = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(
+              s.isEnglish
+                  ? 'Send ${photoPaths.length} Photo(s) to AI'
+                  : '发送 ${photoPaths.length} 张照片给外部 AI',
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.isEnglish
+                      ? 'Prompt copied. Tapping "Share Photos" sends the photos to your AI app.\nSome AI apps drop attached text when receiving photos—if only photos appear, paste the prompt into the chat box.'
+                      : '提示词已复制到剪贴板，点「去分享照片」会把照片一并发给外部 AI。\n部分 AI 客户端收图时会丢掉附带文字，如只收到图片，在对话框长按「粘贴」提示词即可。',
+                  style: const TextStyle(fontSize: 15, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  value: dontShowAgain,
+                  onChanged: (v) =>
+                      setDialogState(() => dontShowAgain = v == true),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    s.isEnglish ? "Don't show again" : '不再提示',
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(s.cancel),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Share Photos' : '去分享照片'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (dontShowAgain && shouldShare != null) {
+        await ref.read(skipExternalAiGuideProvider.notifier).setSkip(true);
+      }
+    }
+
+    if (shouldShare == true) {
+      await ExternalShareService.shareFiles(
+        filePaths: photoPaths,
+        text: prompt,
+        chooserTitle: s.isEnglish ? 'Share to AI' : '分享给外部 AI',
+      );
+    }
+  }
+
+  Future<void> _manualImportFromClipboard(
+    List<HealthRecord> pendingRecords,
+    AppStrings s,
+  ) async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final rawText = data?.text?.trim() ?? '';
+    if (rawText.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.clipboardEmptyHint)),
+        );
+      }
+      return;
+    }
+
+    final parsed = AiExportFormatter.parseExternalAiResponse(rawText);
+    if (!parsed.hasReports) {
+      if (!mounted) return;
+      final photoPaths = <String>[];
+      for (final rec in pendingRecords) {
+        for (final path in rec.photoPaths) {
+          if (File(path).existsSync() && !photoPaths.contains(path)) {
+            photoPaths.add(path);
+          }
+        }
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            s.isEnglish ? 'AI Reply Not Structured' : '未识别到结构化病历格式',
+          ),
+          content: Text(
+            s.isEnglish
+                ? 'Your clipboard text does not contain a 【HEALTHMATE_IMPORT】 JSON block. This usually happens when the AI app received the photos without the organizing prompt.\n\nTap "Copy Prompt" below and paste it into the same AI conversation so it outputs the importable format.'
+                : '剪贴板里是普通文字，没有包含 【HEALTHMATE_IMPORT】 结构化数据。通常是因为千问/豆包收图时丢掉了提问词，只按普通聊天回复了。\n\n点击下方「复制提问词」，切回刚才那个 AI 对话框直接粘贴发送（不用重发照片），等它按格式回复后再全选复制回来即可。',
+            style: const TextStyle(fontSize: 15, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.cancel),
+            ),
+            if (photoPaths.isNotEmpty)
+              ElevatedButton(
+                onPressed: () async {
+                  final profile = ref.read(currentProfileProvider).valueOrNull;
+                  final prompt = AiExportFormatter.buildBatchCapturePrompt(
+                    photoCount: photoPaths.length,
+                    patientName: profile?.name,
+                    isEnglish: s.isEnglish,
+                  );
+                  await Clipboard.setData(ClipboardData(text: prompt));
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(s.isEnglish
+                            ? 'Prompt copied! Paste it into your AI chat.'
+                            : '提问词已复制，请直接粘贴发到千问/豆包刚才的对话里'),
+                        backgroundColor: const Color(0xFF1A7A6E),
+                      ),
+                    );
+                  }
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Copy Prompt' : '复制提问词'),
+              ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    await _importFromClipboard(rawText, pendingRecords, s);
+  }
+
+  Future<void> _importFromClipboard(
+    String rawText,
+    List<HealthRecord> pendingRecords,
+    AppStrings s,
+  ) async {
+    if (_isImportingClipboard) return;
+    _isImportingClipboard = true;
+    if (mounted) {
+      setState(() => _detectedClipboardReply = null);
+    }
+    try {
+      final profileId = await ensureActiveProfileId(context, ref);
+      if (profileId == null || !mounted) return;
+      final profile = ref.read(currentProfileProvider).valueOrNull ??
+          await ref.read(profileDaoProvider).getProfileById(profileId);
+      final parsed = AiExportFormatter.parseExternalAiResponse(rawText);
+      if (!parsed.hasReports) return;
+
+      ref.read(lastImportedClipboardProvider.notifier).state = rawText;
+
+      final pendingPhotos = <String>[];
+      for (final rec in pendingRecords) {
+        for (final path in rec.photoPaths) {
+          if (File(path).existsSync() && !pendingPhotos.contains(path)) {
+            pendingPhotos.add(path);
+          }
+        }
+      }
+
+      final dao = ref.read(recordDaoProvider);
+      if (pendingRecords.isNotEmpty) {
+        for (final rec in pendingRecords) {
+          await dao.softDelete(rec.id);
+        }
+      }
+
+      final existingRecords = await dao.exportAll(profileId);
+      final coveredIndices = <int>{};
+      var insertedReports = 0;
+
+      for (final item in parsed.reports) {
+        final validIdx = item.photoIndices
+            .where((i) => i >= 0 && i < pendingPhotos.length)
+            .toList(growable: false);
+        coveredIndices.addAll(validIdx);
+        final mappedPaths = validIdx
+            .map((i) => pendingPhotos[i])
+            .toList(growable: false);
+        final usedPaths = mappedPaths.isNotEmpty
+            ? mappedPaths
+            : (pendingPhotos.isNotEmpty
+                ? <String>[pendingPhotos.first]
+                : <String>[]);
+        if (mappedPaths.isEmpty && pendingPhotos.isNotEmpty) {
+          coveredIndices.add(0);
+        }
+
+        final structured = <String, dynamic>{};
+        if (usedPaths.length > 1) {
+          structured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
+        }
+        if (item.title.trim().isNotEmpty) {
+          structured[HealthRecord.kStructuredCustomTitleKey] =
+              item.title.trim();
+        }
+        final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
+          item.correctedContent,
+          patientName: profile?.name,
+        );
+        final finalContent =
+            scrubbed.isEmpty ? item.correctedContent : scrubbed;
+        final targetDate = item.parsedDate ?? DateTime.now();
+        final normContent = AiExportFormatter.normalizeForDedup(finalContent);
+        final isDuplicate = existingRecords.any((e) =>
+            e.eventTime.year == targetDate.year &&
+            e.eventTime.month == targetDate.month &&
+            e.eventTime.day == targetDate.day &&
+            AiExportFormatter.normalizeForDedup(e.content) == normContent);
+        if (isDuplicate) continue;
+
+        final rec = HealthRecord.create(
+          profileId: profileId,
+          source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
+          type: item.type ??
+              MedicalTextExtractor.inferRecordType(item.correctedContent),
+          content: finalContent,
+          eventTime: targetDate,
+          rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
+          structured: structured,
+        );
+        await dao.insert(rec);
+        existingRecords.add(rec);
+        insertedReports++;
+      }
+
+      // 兜底：若外部 AI 漏标了某张待整理照片的序号，单独保留该照片避免丢失
+      final uncoveredPaths = <String>[];
+      for (var i = 0; i < pendingPhotos.length; i++) {
+        if (!coveredIndices.contains(i)) {
+          uncoveredPaths.add(pendingPhotos[i]);
+        }
+      }
+      if (uncoveredPaths.isNotEmpty) {
+        await dao.insert(HealthRecord.create(
+          profileId: profileId,
+          source: RecordSource.photo,
+          type: RecordType.other,
+          content: s.isEnglish
+              ? 'Photo saved (unmatched by AI index).'
+              : '照片已保留（外部 AI 回复未标注该页序号）。',
+          rawFilePath: uncoveredPaths.first,
+          structured: {
+            if (uncoveredPaths.length > 1)
+              HealthRecord.kStructuredPhotoPathsKey: uncoveredPaths,
+            HealthRecord.kStructuredCustomTitleKey:
+                s.isEnglish ? 'Additional Photo' : '补充照片',
+          },
+        ));
+      }
+
+      if (parsed.hasAdvice) {
+        final normAdvice =
+            AiExportFormatter.normalizeForDedup(parsed.remainingAdvice);
+        final adviceDup = existingRecords.any((e) =>
+            e.type == RecordType.aiReply &&
+            AiExportFormatter.normalizeForDedup(e.content) == normAdvice);
+        if (!adviceDup && normAdvice.isNotEmpty) {
+          final adviceRec = HealthRecord.create(
+            profileId: profileId,
+            source: RecordSource.aiResponse,
+            type: RecordType.aiReply,
+            content: parsed.remainingAdvice,
+          );
+          await dao.insert(adviceRec);
+          existingRecords.add(adviceRec);
+        }
+      }
+
+      await ref.read(timelineProvider.notifier).refresh();
+      invalidateRecordQueries(ref);
+
+      final mergedSuggestions = AiExportFormatter.mergeProfileSuggestions(
+        fromAi: parsed.profileSuggestions,
+        parsedReports: parsed.reports,
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              insertedReports == 0
+                  ? (s.isEnglish
+                      ? 'Already imported earlier (skipped duplicates)'
+                      : '这些记录已导入过，未重复添加')
+                  : (s.isEnglish
+                      ? 'Imported $insertedReports organized report(s)'
+                      : '已导入 AI 整理好的 $insertedReports 条记录'),
+            ),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+        if (mergedSuggestions.isNotEmpty && profile != null) {
+          await _promptApplySuggestions(profile, mergedSuggestions, s);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${s.importFailed}: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isImportingClipboard = false);
+      } else {
+        _isImportingClipboard = false;
+      }
+    }
+  }
+
+  Future<void> _promptApplySuggestions(
+    HealthProfile profile,
+    AiProfileSuggestions suggestions,
+    AppStrings s,
+  ) async {
+    final newAllergies = suggestions.allergies
+        .where((a) => !profile.allergies
+            .any((e) => e.trim().toLowerCase() == a.trim().toLowerCase()))
+        .toList();
+    final newConditions = suggestions.conditions
+        .where((c) => !profile.conditions
+            .any((e) => e.name.trim().toLowerCase() == c.trim().toLowerCase()))
+        .toList();
+    final newMeds = suggestions.medications
+        .where((m) => !profile.currentMedications
+            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase()))
+        .toList();
+
+    if (newAllergies.isEmpty && newConditions.isEmpty && newMeds.isEmpty) {
+      return;
+    }
+
+    final selAllergies = Set<String>.from(newAllergies);
+    final selConditions = Set<String>.from(newConditions);
+    final selMeds = Set<String>.from(newMeds);
+
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      body: Column(
-        children: [
-          _buildSearchBar(),
-          Expanded(
-            child: timelineAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) =>
-                  _ErrorState(error: e.toString(), onRetry: _onRefresh),
-              data: (records) => records.isEmpty
-                  ? (hasSearch
-                      ? _NoSearchMatchState(onReset: _resetSearch)
-                      : const _EmptyState())
-                  : RefreshIndicator(
-                      onRefresh: _onRefresh,
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.only(bottom: 88),
-                        itemCount: records.length + 1,
-                        itemBuilder: (ctx, i) {
-                          if (i == records.length) {
-                            return _LoadMoreIndicator(
-                              hasMore: notifier.hasMore,
-                            );
-                          }
-                          final record = records[i];
-                          return _RecordCard(
-                            record: record,
-                            isSpeaking: _speakingRecordId == record.id,
-                            onDelete: () => _deleteRecord(record),
-                            onSpeak: () => _speakRecord(record),
-                          );
-                        },
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.isEnglish
+                      ? 'Sync to "${profile.name}" Profile?'
+                      : '发现可加入「${profile.name}」档案的信息',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      ...newAllergies.map((a) => CheckboxListTile(
+                            value: selAllergies.contains(a),
+                            title: Text('⚠️ ${s.allergies}: $a'),
+                            onChanged: (v) => setSheetState(() {
+                              if (v == true) {
+                                selAllergies.add(a);
+                              } else {
+                                selAllergies.remove(a);
+                              }
+                            }),
+                          )),
+                      ...newConditions.map((c) => CheckboxListTile(
+                            value: selConditions.contains(c),
+                            title: Text('🩺 ${s.conditions}: $c'),
+                            onChanged: (v) => setSheetState(() {
+                              if (v == true) {
+                                selConditions.add(c);
+                              } else {
+                                selConditions.remove(c);
+                              }
+                            }),
+                          )),
+                      ...newMeds.map((m) => CheckboxListTile(
+                            value: selMeds.contains(m),
+                            title: Text('💊 ${s.medications}: $m'),
+                            onChanged: (v) => setSheetState(() {
+                              if (v == true) {
+                                selMeds.add(m);
+                              } else {
+                                selMeds.remove(m);
+                              }
+                            }),
+                          )),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: Text(s.skip),
                       ),
                     ),
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: _DualInputPill(
-        onNote: _openVoice,
-        onCamera: _openCamera,
-      ),
-    );
-  }
-
-  Widget _buildSearchBar() {
-    final customLabel =
-        (_datePreset == _TimelineDatePreset.custom && _customRange != null)
-            ? '${_formatChipDate(_customRange!.start)}~${_formatChipDate(_customRange!.end)}'
-            : '按日期';
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        border: Border(
-          bottom: BorderSide(color: Colors.grey.shade200),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextField(
-            controller: _searchController,
-            onChanged: _onKeywordChanged,
-            textInputAction: TextInputAction.search,
-            style: const TextStyle(fontSize: 16),
-            decoration: InputDecoration(
-              hintText: '搜索关键字（诊断、病历、药名、类型）',
-              hintStyle: TextStyle(fontSize: 15, color: Colors.grey[600]),
-              prefixIcon: const Icon(Icons.search, color: Color(0xFF1A7A6E)),
-              suffixIcon: _searchController.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear),
-                      tooltip: '清空搜索',
-                      onPressed: () {
-                        _searchDebounce?.cancel();
-                        _searchController.clear();
-                        setState(() {});
-                        ref
-                            .read(timelineProvider.notifier)
-                            .setSearchFilters(keyword: '');
-                      },
-                    )
-                  : null,
-              isDense: true,
-              filled: true,
-              fillColor: Colors.grey.shade100,
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                ChoiceChip(
-                  label: const Text('全部时间'),
-                  selected: _datePreset == _TimelineDatePreset.all,
-                  onSelected: (_) =>
-                      _selectDatePreset(_TimelineDatePreset.all),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('近3个月'),
-                  selected: _datePreset == _TimelineDatePreset.days90,
-                  onSelected: (_) =>
-                      _selectDatePreset(_TimelineDatePreset.days90),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('近1年'),
-                  selected: _datePreset == _TimelineDatePreset.year1,
-                  onSelected: (_) =>
-                      _selectDatePreset(_TimelineDatePreset.year1),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: Text(customLabel),
-                  selected: _datePreset == _TimelineDatePreset.custom,
-                  onSelected: (_) =>
-                      _selectDatePreset(_TimelineDatePreset.custom),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: Text(s.applyNow),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-        ],
+        ),
       ),
     );
-  }
 
-  Future<bool> _ensureActiveProfile() async {
-    if (ref.read(currentProfileIdProvider) != null) return true;
-    await showCreateProfileDialog(context, ref);
-    return ref.read(currentProfileIdProvider) != null;
-  }
-
-  Future<void> _openVoice() async {
-    if (!await _ensureActiveProfile() || !mounted) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const QuickNotePage()),
-    );
-  }
-
-  Future<void> _openCamera() async {
-    if (!await _ensureActiveProfile() || !mounted) return;
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const CapturePage()),
-    );
-  }
-
-  Future<void> _deleteRecord(HealthRecord record) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('移入回收站？'),
-        content: const Text('可在设置中恢复，30天后自动清除。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('确认删除', style: TextStyle(color: Colors.red))),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-    await ref.read(recordDaoProvider).softDelete(record.id);
-    ref.read(timelineProvider.notifier).removeRecord(record.id);
-    invalidateRecordQueries(ref);
-  }
-
-  Future<void> _speakRecord(HealthRecord record) async {
-    final voice = ref.read(voiceServiceProvider);
-    if (_speakingRecordId == record.id) {
-      await voice.stopSpeaking();
-      if (mounted) setState(() => _speakingRecordId = null);
+    if (ok != true) return;
+    if (selAllergies.isEmpty && selConditions.isEmpty && selMeds.isEmpty) {
       return;
     }
 
-    final text = '${record.typeLabel}，${record.eventTime.month}月'
-        '${record.eventTime.day}日。${record.content}';
-    final rate = ref.read(speechRateProvider);
-
-    setState(() => _speakingRecordId = record.id);
     try {
-      await voice.speak(
-        text,
-        speechRate: rate,
-        onComplete: () {
-          if (mounted && _speakingRecordId == record.id) {
-            setState(() => _speakingRecordId = null);
-          }
-        },
+      final dao = ref.read(profileDaoProvider);
+      final latest = await dao.getProfileById(profile.id) ?? profile;
+      final mergedAllergies = [...latest.allergies];
+      for (final a in selAllergies) {
+        if (!mergedAllergies
+            .any((e) => e.trim().toLowerCase() == a.trim().toLowerCase())) {
+          mergedAllergies.add(a);
+        }
+      }
+      final mergedConditions = [...latest.conditions];
+      for (final c in selConditions) {
+        if (!mergedConditions
+            .any((e) => e.name.trim().toLowerCase() == c.trim().toLowerCase())) {
+          mergedConditions.add(ChronicCondition(name: c));
+        }
+      }
+      final mergedMeds = [...latest.currentMedications];
+      for (final m in selMeds) {
+        if (!mergedMeds
+            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase())) {
+          mergedMeds.add(Medication.create(name: m));
+        }
+      }
+
+      final updated = HealthProfile(
+        id: latest.id,
+        name: latest.name,
+        avatarPath: latest.avatarPath,
+        birthDate: latest.birthDate,
+        bloodType: latest.bloodType,
+        allergies: mergedAllergies,
+        conditions: mergedConditions,
+        currentMedications: mergedMeds,
+        implants: latest.implants,
+        emergencyContacts: latest.emergencyContacts,
+        createdAt: latest.createdAt,
+        updatedAt: DateTime.now(),
       );
+      await dao.updateProfile(updated);
+      invalidateProfileQueries(ref);
+      final addedCount =
+          selAllergies.length + selConditions.length + selMeds.length;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.isEnglish
+                ? 'Synced $addedCount item(s) to "${latest.name}"'
+                : '已同步 $addedCount 项到「${latest.name}」档案'),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) {
-        setState(() => _speakingRecordId = null);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('朗读失败：$e'), backgroundColor: Colors.orange),
+          SnackBar(
+            content: Text('${s.saveFailed}: $e'),
+            backgroundColor: Colors.red,
+          ),
         );
       }
     }
   }
-}
 
-class _DualInputPill extends StatelessWidget {
-  final VoidCallback onNote;
-  final VoidCallback onCamera;
+  Future<void> _showQuickNoteDialog(AppStrings s) async {
+    final profileId = await ensureActiveProfileId(context, ref);
+    if (profileId == null || !mounted) return;
+    final ctrl = TextEditingController();
 
-  const _DualInputPill({required this.onNote, required this.onCamera});
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.quickNote),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLines: 5,
+          decoration: InputDecoration(
+            hintText: s.isEnglish
+                ? 'Write symptoms, blood pressure, or doctor advice...'
+                : '记录体感症状、血压血糖数值或医生嘱咐…',
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.save),
+          ),
+        ],
+      ),
+    );
+    final text = ctrl.text.trim();
+    if (ok != true || text.isEmpty) return;
+
+    final type = MedicalTextExtractor.inferRecordType(text);
+    final rec = HealthRecord.create(
+      profileId: profileId,
+      source: RecordSource.text,
+      type: type == RecordType.other ? RecordType.symptom : type,
+      content: text,
+      eventTime: MedicalTextExtractor.extractEventTime(text) ?? DateTime.now(),
+    );
+    await ref.read(recordDaoProvider).insert(rec);
+    await ref.read(timelineProvider.notifier).refresh();
+    invalidateRecordQueries(ref);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      elevation: 6,
-      borderRadius: BorderRadius.circular(28),
-      color: const Color(0xFF1A7A6E),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+    final s = ref.watch(appStringsProvider);
+    final aiConfig = ref.watch(aiConfigProvider);
+    final timelineAsync = ref.watch(timelineProvider);
+    final notifier = ref.read(timelineProvider.notifier);
+
+    final allItems = timelineAsync.valueOrNull ?? const <HealthRecord>[];
+    final pendingRecords =
+        allItems.where((r) => r.isPendingAi).toList(growable: false);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(s.recordsTab),
+        actions: const [ProfileSwitcherButton()],
+      ),
+      body: Column(
         children: [
-          Tooltip(
-            message: '记一笔',
-            child: InkWell(
-              onTap: onNote,
-              borderRadius:
-                  const BorderRadius.horizontal(left: Radius.circular(28)),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                child: Icon(
-                  Icons.keyboard_alt_outlined,
-                  color: Colors.white,
-                  size: 26,
+          // 搜索与日期筛选
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: s.searchHint,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _searchController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchController.clear();
+                              notifier.setSearchFilters(keyword: '');
+                            },
+                          )
+                        : null,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    isDense: true,
+                  ),
+                  onChanged: (v) {
+                    setState(() {});
+                    notifier.setSearchFilters(
+                      keyword: v,
+                      startDate: notifier.searchStartDate,
+                      endDate: notifier.searchEndDate,
+                    );
+                  },
                 ),
-              ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _FilterChip(
+                        label: s.allTime,
+                        selected: _dateFilter == _DateFilter.all,
+                        onTap: () => _applyDateFilter(_DateFilter.all),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _FilterChip(
+                        label: s.last90Days,
+                        selected: _dateFilter == _DateFilter.days90,
+                        onTap: () => _applyDateFilter(_DateFilter.days90),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _FilterChip(
+                        label: s.last1Year,
+                        selected: _dateFilter == _DateFilter.year1,
+                        onTap: () => _applyDateFilter(_DateFilter.year1),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _FilterChip(
+                        label: s.customRange,
+                        selected: _dateFilter == _DateFilter.custom,
+                        onTap: () => _applyDateFilter(_DateFilter.custom),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
-          Container(width: 1, height: 26, color: Colors.white30),
-          Tooltip(
-            message: '拍照',
-            child: InkWell(
-              onTap: onCamera,
-              borderRadius:
-                  const BorderRadius.horizontal(right: Radius.circular(28)),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                child: Icon(
-                  Icons.camera_alt,
-                  color: Colors.white,
-                  size: 26,
+
+          // 剪贴板 AI 回流导入条
+          if (_detectedClipboardReply != null &&
+              ref.watch(lastImportedClipboardProvider) !=
+                  _detectedClipboardReply)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE8F5F3),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: const Color(0xFF1A7A6E).withValues(alpha: 0.35),
                 ),
               ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.assignment_turned_in_outlined,
+                        color: Color(0xFF1A7A6E),
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          s.isEnglish
+                              ? 'AI reply detected in clipboard. Import organized records?'
+                              : '检测到剪贴板中有 AI 整理好的病历结果，可一键导入',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: _isImportingClipboard
+                              ? null
+                              : () => setState(
+                                  () => _detectedClipboardReply = null),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          child: Text(s.skip),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: _isImportingClipboard
+                              ? null
+                              : () => _importFromClipboard(
+                                    _detectedClipboardReply!,
+                                    pendingRecords,
+                                    s,
+                                  ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF1A7A6E),
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          child: Text(s.applyNow),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
+
+          // 待 AI 整理提醒条
+          if (pendingRecords.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.amber.shade50,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.amber.shade200),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.hourglass_top,
+                        color: Colors.orange,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          s.isEnglish
+                              ? '${pendingRecords.length} photo record(s) awaiting AI'
+                              : '有 ${pendingRecords.length} 条照片记录待 AI 整理',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (aiConfig.isConfigured) ...[
+                    ElevatedButton(
+                      onPressed: _isBatchOrganizing
+                          ? null
+                          : () => _batchOrganizePendingWithApi(
+                              pendingRecords, aiConfig, s),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1A7A6E),
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      child: Text(
+                        _isBatchOrganizing
+                            ? s.aiThinking
+                            : (s.isEnglish ? 'Analyze Now' : '立即 AI 整理'),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: _isBatchOrganizing
+                              ? null
+                              : () =>
+                                  _sendPendingToExternalAi(pendingRecords, s),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Text(
+                            s.isEnglish ? 'Use External AI' : '改发给外部 AI',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        TextButton(
+                          onPressed: _isBatchOrganizing
+                              ? null
+                              : () =>
+                                  _manualImportFromClipboard(pendingRecords, s),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Text(
+                            s.isEnglish ? 'Import Reply' : '导入 AI 回复',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ]
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () =>
+                                _sendPendingToExternalAi(pendingRecords, s),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 36),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                            ),
+                            icon: const Icon(Icons.ios_share, size: 16),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                s.isEnglish ? 'Send to AI' : '发给 AI',
+                                maxLines: 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            onPressed: () =>
+                                _manualImportFromClipboard(pendingRecords, s),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF1A7A6E),
+                              foregroundColor: Colors.white,
+                              minimumSize: const Size(0, 36),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                            ),
+                            icon: const Icon(Icons.content_paste_go, size: 16),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                s.isEnglish ? 'Import Reply' : '导入 AI 回复',
+                                maxLines: 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+
+          // 时间轴列表
+          Expanded(
+            child: timelineAsync.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('${s.loadFailed}: $e'),
+                    const SizedBox(height: 8),
+                    ElevatedButton(
+                      onPressed: () => notifier.refresh(),
+                      child: Text(s.retry),
+                    ),
+                  ],
+                ),
+              ),
+              data: (records) {
+                if (records.isEmpty) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            notifier.hasActiveFilters
+                                ? Icons.search_off
+                                : Icons.folder_open_outlined,
+                            size: 68,
+                            color: Colors.grey[400],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            notifier.hasActiveFilters
+                                ? s.noMatchTitle
+                                : s.noRecordsTitle,
+                            style: const TextStyle(fontSize: 20),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            notifier.hasActiveFilters
+                                ? s.noMatchHint
+                                : s.noRecordsHint,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              color: Colors.grey,
+                            ),
+                          ),
+                          if (notifier.hasActiveFilters) ...[
+                            const SizedBox(height: 14),
+                            OutlinedButton(
+                              onPressed: _resetFilters,
+                              child: Text(s.resetFilters),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                return RefreshIndicator(
+                  onRefresh: () => notifier.refresh(),
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                    itemCount: records.length + 1,
+                    itemBuilder: (_, i) {
+                      if (i == records.length) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          child: Center(
+                            child: notifier.hasMore
+                                ? const CircularProgressIndicator()
+                                : Text(
+                                    s.allLoaded,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
+                          ),
+                        );
+                      }
+                      final r = records[i];
+                      final title = MedicalTextExtractor.buildTimelineTitle(
+                        r,
+                        isEnglish: s.isEnglish,
+                      );
+                      final dateText =
+                          '${r.eventTime.year}-${r.eventTime.month.toString().padLeft(2, '0')}-${r.eventTime.day.toString().padLeft(2, '0')}';
+
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        elevation: 0.5,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(color: Colors.grey.shade200),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => RecordDetailPage(record: r),
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (r.photoPaths.isNotEmpty &&
+                                    File(r.photoPaths.first).existsSync()) ...[
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.file(
+                                      File(r.photoPaths.first),
+                                      width: 56,
+                                      height: 56,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                ],
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              title,
+                                              style: const TextStyle(
+                                                fontSize: 17,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            dateText,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              color: Colors.grey,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        r.summary,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          color: Colors.black87,
+                                          height: 1.4,
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      if (r.photoCount > 1) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          s.isEnglish
+                                              ? '${r.photoCount} pages'
+                                              : '共 ${r.photoCount} 页照片',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF1A7A6E),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FloatingActionButton(
+            heroTag: 'quick_note_fab',
+            tooltip: s.quickNote,
+            backgroundColor: Colors.white,
+            foregroundColor: const Color(0xFF1A7A6E),
+            onPressed: () => _showQuickNoteDialog(s),
+            child: const Icon(Icons.keyboard_alt_outlined, size: 28),
+          ),
+          const SizedBox(width: 12),
+          FloatingActionButton(
+            heroTag: 'take_photo_fab',
+            tooltip: s.takePhoto,
+            backgroundColor: const Color(0xFF1A7A6E),
+            foregroundColor: Colors.white,
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const CapturePage()),
+            ),
+            child: const Icon(Icons.camera_alt, size: 28),
           ),
         ],
       ),
@@ -400,251 +1402,51 @@ class _DualInputPill extends StatelessWidget {
   }
 }
 
-class _RecordCard extends StatelessWidget {
-  final HealthRecord record;
-  final bool isSpeaking;
-  final VoidCallback onDelete;
-  final VoidCallback onSpeak;
+class _FilterChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
 
-  const _RecordCard({
-    required this.record,
-    required this.isSpeaking,
-    required this.onDelete,
-    required this.onSpeak,
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Dismissible(
-      key: Key(record.id),
-      direction: DismissDirection.endToStart,
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 20),
-        color: Colors.red,
-        child: const Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.delete, color: Colors.white),
-            Text('删除', style: TextStyle(color: Colors.white, fontSize: 14)),
-          ],
-        ),
-      ),
-      confirmDismiss: (_) async {
-        onDelete();
-        return false;
-      },
-      child: Card(
-        child: ListTile(
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          leading: _SourceIcon(source: record.source),
-          title: Text(
-            MedicalTextExtractor.buildTimelineTitle(record),
-            style: const TextStyle(
-                fontSize: 18, fontWeight: FontWeight.w600, height: 1.4),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+    return Material(
+      color: selected ? const Color(0xFF1A7A6E) : const Color(0xFFF3F8F7),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? const Color(0xFF1A7A6E)
+                  : Colors.grey.shade300,
+            ),
           ),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  _formatDate(record.eventTime),
-                  style: const TextStyle(fontSize: 14, color: Colors.grey),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: selected ? Colors.white : Colors.black87,
                 ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE0F2F1),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(record.typeLabel,
-                      style: const TextStyle(
-                          fontSize: 13, color: Color(0xFF1A7A6E))),
-                ),
-              ],
+              ),
             ),
           ),
-          trailing: IconButton(
-            icon: Icon(
-              isSpeaking
-                  ? Icons.stop_circle_outlined
-                  : Icons.volume_up_outlined,
-              size: 28,
-              color: isSpeaking ? const Color(0xFF1A7A6E) : null,
-            ),
-            tooltip: isSpeaking ? '停止朗读' : '朗读',
-            onPressed: onSpeak,
-          ),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                  builder: (_) => RecordDetailPage(record: record)),
-            );
-          },
         ),
       ),
-    );
-  }
-
-  static String _formatDate(DateTime dt) {
-    final now = DateTime.now();
-    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
-      if (dt.hour == 0 && dt.minute == 0) {
-        return '今天';
-      }
-      return '今天 ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-    }
-    if (dt.year == now.year) {
-      return '${dt.month}月${dt.day}日';
-    }
-    return '${dt.year}年${dt.month}月${dt.day}日';
-  }
-}
-
-class _SourceIcon extends StatelessWidget {
-  final RecordSource source;
-  const _SourceIcon({required this.source});
-
-  @override
-  Widget build(BuildContext context) {
-    final (icon, color) = switch (source) {
-      RecordSource.photo => (Icons.camera_alt, const Color(0xFF1976D2)),
-      RecordSource.voice => (Icons.mic, const Color(0xFF388E3C)),
-      RecordSource.aiResponse => (Icons.smart_toy, const Color(0xFF7B1FA2)),
-      RecordSource.text => (Icons.edit, const Color(0xFFF57C00)),
-      RecordSource.device => (Icons.watch, const Color(0xFF0097A7)),
-    };
-    return Container(
-      width: 48,
-      height: 48,
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Icon(icon, color: color, size: 26),
-    );
-  }
-}
-
-class _NoSearchMatchState extends StatelessWidget {
-  final VoidCallback onReset;
-  const _NoSearchMatchState({required this.onReset});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.search_off_outlined,
-                size: 68, color: Colors.grey.shade400),
-            const SizedBox(height: 16),
-            Text('未找到匹配的记录', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            const Text(
-              '可换个关键字，或把时间范围改为「全部时间」再试试',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 15, color: Colors.grey),
-            ),
-            const SizedBox(height: 20),
-            OutlinedButton.icon(
-              onPressed: onReset,
-              icon: const Icon(Icons.refresh),
-              label: const Text('重置检索条件', style: TextStyle(fontSize: 16)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyState extends StatelessWidget {
-  const _EmptyState();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.health_and_safety_outlined,
-                size: 80,
-                color: Theme.of(context)
-                    .colorScheme
-                    .primary
-                    .withValues(alpha: 0.4)),
-            const SizedBox(height: 24),
-            Text('还没有健康记录', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            Text('记录现在的感受\n或拍下医院报告',
-                textAlign: TextAlign.center,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyLarge
-                    ?.copyWith(color: const Color(0xFF555555))),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ErrorState extends StatelessWidget {
-  final String error;
-  final VoidCallback onRetry;
-  const _ErrorState({required this.error, required this.onRetry});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.error_outline, size: 60, color: Colors.red),
-          const SizedBox(height: 16),
-          const Text('加载失败', style: TextStyle(fontSize: 20)),
-          const SizedBox(height: 8),
-          Text(error,
-              style: const TextStyle(color: Colors.grey),
-              textAlign: TextAlign.center),
-          const SizedBox(height: 24),
-          ElevatedButton(onPressed: onRetry, child: const Text('重试')),
-        ],
-      ),
-    );
-  }
-}
-
-class _LoadMoreIndicator extends StatelessWidget {
-  final bool hasMore;
-  const _LoadMoreIndicator({required this.hasMore});
-
-  @override
-  Widget build(BuildContext context) {
-    if (!hasMore) {
-      return const Padding(
-        padding: EdgeInsets.all(24),
-        child: Center(
-          child: Text('已显示全部记录',
-              style: TextStyle(color: Colors.grey, fontSize: 14)),
-        ),
-      );
-    }
-    return const Padding(
-      padding: EdgeInsets.all(24),
-      child: Center(child: CircularProgressIndicator()),
     );
   }
 }

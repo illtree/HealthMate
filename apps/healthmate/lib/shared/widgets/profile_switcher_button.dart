@@ -2,16 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
-import 'id_card_scan_helper.dart';
 
-/// 顶部档案一键切换按钮（用于记录、档案页 AppBar）
+/// 顶部档案一键切换按钮
 class ProfileSwitcherButton extends ConsumerWidget {
   const ProfileSwitcherButton({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appStringsProvider);
     final profileAsync = ref.watch(currentProfileProvider);
-    final name = profileAsync.valueOrNull?.name ?? '未建档';
+    final name =
+        profileAsync.valueOrNull?.name ?? (s.isEnglish ? 'No Profile' : '未建档');
 
     return Padding(
       padding: const EdgeInsets.only(right: 8),
@@ -31,12 +32,12 @@ class ProfileSwitcherButton extends ConsumerWidget {
             const Icon(Icons.arrow_drop_down, size: 20),
           ],
         ),
-        onPressed: () => _showSwitcherSheet(context, ref),
+        onPressed: () => _showSwitcherSheet(context),
       ),
     );
   }
 
-  void _showSwitcherSheet(BuildContext context, WidgetRef ref) {
+  void _showSwitcherSheet(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -47,137 +48,137 @@ class ProfileSwitcherButton extends ConsumerWidget {
   }
 }
 
-/// 公共的新建档案弹窗（支持拍证件识别姓名、性别与生日）
-Future<void> showCreateProfileDialog(
+/// 公共的新建档案弹窗（中英双语），返回新建成功的档案 ID
+Future<String?> showCreateProfileDialog(
   BuildContext context,
   WidgetRef ref, {
   bool closeParentSheet = false,
+  String? subtitle,
 }) async {
+  final s = ref.read(appStringsProvider);
   final ctrl = TextEditingController();
   String? selectedGender;
-  DateTime? scannedBirthDate;
-  bool isScanning = false;
 
-  await showDialog<void>(
+  final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: const Text('新建档案'),
+        title: Text(s.isEnglish ? 'New Profile' : '新建档案'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              OutlinedButton.icon(
-                onPressed: isScanning
-                    ? null
-                    : () async {
-                        setState(() => isScanning = true);
-                        final parsed = await scanIdCardWithUi(ctx);
-                        if (!ctx.mounted) return;
-                        setState(() {
-                          isScanning = false;
-                          if (parsed != null) {
-                            if (parsed.name != null) ctrl.text = parsed.name!;
-                            if (parsed.gender != null) {
-                              selectedGender = parsed.gender;
-                            }
-                            if (parsed.birthDate != null) {
-                              scannedBirthDate = parsed.birthDate;
-                            }
-                          }
-                        });
-                      },
-                icon: isScanning
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.camera_alt_outlined),
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    isScanning ? '识别中…' : '拍证件自动填写',
-                    maxLines: 1,
-                    style: const TextStyle(fontSize: 16),
-                  ),
+              if (subtitle != null && subtitle.isNotEmpty) ...[
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 14, color: Colors.grey),
                 ),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(double.infinity, 48),
-                ),
-              ),
-              const SizedBox(height: 12),
+                const SizedBox(height: 10),
+              ],
               TextField(
                 controller: ctrl,
                 autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: '例如：本人、张三',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  hintText: s.isEnglish ? 'e.g. Me, Mom' : '例如：本人、爸爸',
+                  border: const OutlineInputBorder(),
                 ),
                 style: const TextStyle(fontSize: 18),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text('性别：', style: TextStyle(fontSize: 16)),
-                  ...['男', '女'].map(
-                    (g) => ChoiceChip(
-                      label: Text(g),
-                      selected: selectedGender == g,
+                  Text(
+                    s.isEnglish ? 'Gender:' : '性别：',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                  ...[
+                    ('男', s.isEnglish ? 'Male' : '男'),
+                    ('女', s.isEnglish ? 'Female' : '女'),
+                  ].map(
+                    (opt) => ChoiceChip(
+                      label: Text(opt.$2),
+                      selected: selectedGender == opt.$1,
                       onSelected: (selected) => setState(
-                        () => selectedGender = selected ? g : null,
+                        () => selectedGender = selected ? opt.$1 : null,
                       ),
                     ),
                   ),
                 ],
               ),
-              if (scannedBirthDate != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  '✅ 已识别出生日期：${scannedBirthDate!.year}年${scannedBirthDate!.month}月${scannedBirthDate!.day}日',
-                  style: const TextStyle(fontSize: 14, color: Color(0xFF1A7A6E)),
-                ),
-              ],
             ],
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
           ),
           ElevatedButton(
-            onPressed: () async {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              Navigator.pop(ctx);
-              final profile = HealthProfile.create(
-                name: name,
-                birthDate: scannedBirthDate,
-              );
-              final dao = ref.read(profileDaoProvider);
-              await dao.insertProfile(profile);
-              if (selectedGender != null) {
-                await dao.updateProfileGender(profile.id, selectedGender);
-              }
-              invalidateProfileQueries(ref);
-              await switchActiveProfile(ref, profile.id);
-              if (context.mounted) {
-                if (closeParentSheet) Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('✅ 已新建并切换到「$name」')),
-                );
-              }
+            onPressed: () {
+              if (ctrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx, true);
             },
-            child: const Text('创建'),
+            child: Text(s.confirm),
           ),
         ],
       ),
     ),
+  );
+
+  final name = ctrl.text.trim();
+  if (ok != true || name.isEmpty) return null;
+
+  final profile = HealthProfile.create(name: name);
+  final dao = ref.read(profileDaoProvider);
+  await dao.insertProfile(profile);
+  if (selectedGender != null) {
+    await dao.updateProfileGender(profile.id, selectedGender);
+  }
+  invalidateProfileQueries(ref);
+  await switchActiveProfile(ref, profile.id);
+  if (context.mounted) {
+    if (closeParentSheet) Navigator.pop(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          s.isEnglish ? 'Switched to "$name"' : '✅ 已新建并切换到「$name」',
+        ),
+      ),
+    );
+  }
+  return profile.id;
+}
+
+/// 确保当前存在有效激活档案：若为空则自动恢复已有档案，若无任何档案则引导新建并返回 ID
+Future<String?> ensureActiveProfileId(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final dao = ref.read(profileDaoProvider);
+  final current = ref.read(currentProfileIdProvider);
+  if (current != null && current.isNotEmpty) {
+    final exists = await dao.getProfileById(current);
+    if (exists != null) return current;
+  }
+
+  final existing = await dao.getAllProfiles();
+  if (existing.isNotEmpty) {
+    await switchActiveProfile(ref, existing.first.id);
+    return existing.first.id;
+  }
+
+  if (!context.mounted) return null;
+  final s = ref.read(appStringsProvider);
+  return showCreateProfileDialog(
+    context,
+    ref,
+    subtitle: s.isEnglish
+        ? 'Create a profile first to save this record.'
+        : '请先建立一个健康档案，建好后会自动继续保存',
   );
 }
 
@@ -186,6 +187,7 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appStringsProvider);
     final profilesAsync = ref.watch(allProfilesProvider);
     final currentId = ref.watch(currentProfileIdProvider);
 
@@ -199,8 +201,10 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
             Row(
               children: [
                 Expanded(
-                  child: Text('切换档案',
-                      style: Theme.of(context).textTheme.titleLarge),
+                  child: Text(
+                    s.isEnglish ? 'Switch Profile' : '切换档案',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
                 ),
                 TextButton.icon(
                   onPressed: () => showCreateProfileDialog(
@@ -209,7 +213,10 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
                     closeParentSheet: true,
                   ),
                   icon: const Icon(Icons.person_add_alt_1),
-                  label: const Text('新建', style: TextStyle(fontSize: 16)),
+                  label: Text(
+                    s.isEnglish ? 'New' : '新建',
+                    style: const TextStyle(fontSize: 16),
+                  ),
                 ),
               ],
             ),
@@ -221,13 +228,15 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
               ),
               error: (e, _) => Padding(
                 padding: const EdgeInsets.all(16),
-                child: Text('加载档案失败：$e'),
+                child: Text('${s.loadFailed}: $e'),
               ),
               data: (profiles) {
                 if (profiles.isEmpty) {
-                  return const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text('暂无档案，请点击右上角新建'),
+                  return Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      s.isEnglish ? 'No profiles yet. Tap New above.' : '暂无档案，请点击右上角新建',
+                    ),
                   );
                 }
                 return ConstrainedBox(
@@ -254,7 +263,9 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
                         ),
                         title: Text(p.name, style: const TextStyle(fontSize: 18)),
                         subtitle: Text(
-                          isActive ? '当前使用' : '点击切换',
+                          isActive
+                              ? (s.isEnglish ? 'Active' : '当前使用')
+                              : (s.isEnglish ? 'Tap to switch' : '点击切换'),
                           style: TextStyle(
                             fontSize: 14,
                             color: isActive

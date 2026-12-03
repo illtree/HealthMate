@@ -4,84 +4,166 @@ import 'package:healthmate/core/models/health_record.dart';
 import 'package:healthmate/core/services/ai_export_formatter.dart';
 
 void main() {
-  final sampleProfile = HealthProfile(
+  final now = DateTime(2026, 11, 1);
+  final profile = HealthProfile(
     id: 'p1',
-    name: '本人',
-    birthDate: DateTime(1955, 4, 1),
-    bloodType: 'O+',
-    allergies: const ['青霉素'],
-    conditions: const [ChronicCondition(name: '高血压')],
-    currentMedications: [
-      Medication.create(name: '氨氯地平', dosage: '5mg', frequency: '每日一次'),
-    ],
-    createdAt: DateTime(2026, 1, 1),
-    updatedAt: DateTime(2026, 1, 1),
+    name: '李明',
+    birthDate: DateTime(1970, 1, 1),
+    bloodType: 'B+',
+    allergies: const ['Penicillin'],
+    createdAt: now,
+    updatedAt: now,
   );
-
-  final longRecord = HealthRecord.create(
+  final record = HealthRecord.create(
     profileId: 'p1',
     source: RecordSource.photo,
     type: RecordType.report,
-    eventTime: DateTime(2026, 10, 26, 10, 19),
-    content:
-        '电话: 性别:男\n住址: 工作单位:\n血常规检验报告\n白细胞计数 6.2 10^9/L\n血小板计数 119\n初步诊断: 多发腔隙性脑梗死\n中医洗言网\n预约方式:1、官网预约',
+    content: '患者姓名：李明 联系电话：13912345678\n空腹血糖 7.8 mmol/L',
+    eventTime: now,
   );
 
-  group('AiExportFormatter', () {
-    test('includeFullContent 为 true 时带出性别、完整年月日、干净正文且无多余拍照提示', () {
-      final prompt = AiExportFormatter.buildFullPrompt(
-        profile: sampleProfile,
-        records: [longRecord],
-        gender: '男',
-        includeFullContent: true,
-        rangeHeading: '近3个月记录：',
-      );
+  test('buildFullPrompt scrubs name/phone and supports ZH & EN', () {
+    final zh = AiExportFormatter.buildFullPrompt(
+      profile: profile,
+      records: [record],
+      gender: '男',
+      isEnglish: false,
+    );
+    expect(zh.contains('李明'), isFalse);
+    expect(zh.contains('13912345678'), isFalse);
+    expect(zh.contains('性别男'), isTrue);
+    expect(zh.contains('空腹血糖 7.8'), isTrue);
 
-      expect(prompt, contains('性别男'));
-      expect(prompt, contains('2026-10-26 检查报告'));
-      expect(prompt, contains('血小板计数 119'));
-      expect(prompt, contains('初步诊断: 多发腔隙性脑梗死'));
-      expect(prompt, contains('过敏：青霉素'));
-      expect(prompt, contains('氨氯地平（5mg 每日一次）'));
-      expect(prompt, isNot(contains('工作单位')));
-      expect(prompt, isNot(contains('预约方式')));
-      expect(prompt, isNot(contains('原始拍照记录')));
-    });
+    final en = AiExportFormatter.buildFullPrompt(
+      profile: profile,
+      records: [record],
+      gender: '男',
+      isEnglish: true,
+    );
+    expect(en.contains('李明'), isFalse);
+    expect(en.contains('Male'), isTrue);
+    expect(en.contains('Allergies: Penicillin'), isTrue);
+  });
 
-    test('includeFullContent 为 false 时仅输出精简摘要', () {
-      final prompt = AiExportFormatter.buildFullPrompt(
-        profile: sampleProfile,
-        records: [longRecord],
-        includeFullContent: false,
-      );
+  test('buildBatchCapturePrompt embeds HEALTHMATE_IMPORT schema', () {
+    final enPrompt = AiExportFormatter.buildBatchCapturePrompt(
+      photoCount: 3,
+      isEnglish: true,
+    );
+    expect(enPrompt.contains('HEALTHMATE_IMPORT'), isTrue);
+    expect(enPrompt.contains('3 attached medical photos'), isTrue);
+  });
 
-      expect(prompt, contains(longRecord.summary));
-    });
+  test('parseExternalAiResponse parses HEALTHMATE_IMPORT and separates advice', () {
+    const reply = '''
+【HEALTHMATE_IMPORT】
+{
+  "reports": [
+    {
+      "date": "2026-10-20",
+      "type": "report",
+      "title": "Fasting Glucose",
+      "photo_indices": [0],
+      "content": "FPG 7.8 mmol/L"
+    }
+  ],
+  "profile_suggestions": {
+    "allergies": [],
+    "conditions": ["Diabetes"],
+    "medications": []
+  }
+}
+【/HEALTHMATE_IMPORT】
 
-    test('buildSingleRecordPrompt 能带出性别、干净记录正文与关键档案提醒', () {
-      final single = AiExportFormatter.buildSingleRecordPrompt(
-        longRecord,
-        profile: sampleProfile,
-        gender: '女',
-      );
+Please follow up with endocrinology in 2 weeks.
+''';
+    final parsed = AiExportFormatter.parseExternalAiResponse(reply);
+    expect(parsed.reports.length, equals(1));
+    expect(parsed.reports.first.title, equals('Fasting Glucose'));
+    expect(parsed.reports.first.parsedDate, equals(DateTime(2026, 10, 20)));
+    expect(parsed.profileSuggestions.conditions, contains('Diabetes'));
+    expect(parsed.remainingAdvice, contains('endocrinology'));
+  });
 
-      expect(single, contains('2026-10-26 10:19'));
-      expect(single, contains('性别女'));
-      expect(single, contains('血小板计数 119'));
-      expect(single, contains('过敏：青霉素'));
-      expect(single, contains('既往慢性病：高血压'));
-      expect(single, isNot(contains('工作单位')));
-    });
+  test('parseExternalAiResponse remains compatible with legacy 报告校对 blocks', () {
+    const legacy = '''
+【报告校对：2026-09-10 血常规】
+WBC 12.1 ↑
+【/报告校对】
 
-    test('collectExistingPhotoPaths 自动忽略不存在路径', () {
-      final ghost = HealthRecord.create(
-        profileId: 'p1',
-        source: RecordSource.photo,
-        type: RecordType.report,
-        content: '测试',
-        rawFilePath: 'D:/non_existent_path_123456.jpg',
-      );
-      expect(AiExportFormatter.collectExistingPhotoPaths([ghost]), isEmpty);
-    });
+建议复查血象。
+''';
+    final parsed = AiExportFormatter.parseExternalAiResponse(legacy);
+    expect(parsed.reports.length, equals(1));
+    expect(parsed.reports.first.title, equals('血常规'));
+    expect(parsed.reports.first.correctedContent, equals('WBC 12.1 ↑'));
+    expect(parsed.remainingAdvice, equals('建议复查血象。'));
+  });
+
+  test('parseExternalAiResponse ignores unedited prompt template and selects real reply block', () {
+    final promptOnly = AiExportFormatter.buildBatchCapturePrompt(photoCount: 2);
+    expect(AiExportFormatter.parseExternalAiResponse(promptOnly).hasReports, isFalse);
+
+    const realReply = '''
+【HEALTHMATE_IMPORT】
+{
+  "reports": [
+    {
+      "date": "2026-11-12",
+      "type": "report",
+      "title": "血常规",
+      "photo_indices": [0, 1],
+      "content": "白细胞 6.2，血红蛋白 138。"
+    }
+  ],
+  "profile_suggestions": {"allergies": [], "conditions": [], "medications": []}
+}
+【/HEALTHMATE_IMPORT】
+''';
+    final combined = '$promptOnly\n\n$realReply';
+    final parsed = AiExportFormatter.parseExternalAiResponse(combined);
+    expect(parsed.reports.length, equals(1));
+    expect(parsed.reports.first.title, equals('血常规'));
+    expect(parsed.reports.first.parsedDate, equals(DateTime(2026, 11, 12)));
+  });
+
+  test('parseExternalAiResponse supports fenced json code block when outer tags are omitted', () {
+    const fencedReply = '''
+已为您整理好本次化验单：
+
+```json
+{
+  "reports": [
+    {
+      "date": "2026-10-26",
+      "type": "report",
+      "title": "肿瘤标志物检查",
+      "photo_indices": [0],
+      "content": "TPSA 4.000 ng/ml, fPSA 1.060 ng/ml"
+    }
+  ],
+  "profile_suggestions": {"allergies": [], "conditions": [], "medications": []}
+}
+```
+
+建议定期复查并结合临床。
+''';
+    final parsed = AiExportFormatter.parseExternalAiResponse(fencedReply);
+    expect(parsed.reports.length, equals(1));
+    expect(parsed.reports.first.title, equals('肿瘤标志物检查'));
+    expect(parsed.remainingAdvice, contains('建议定期复查'));
+  });
+
+  test('mergeProfileSuggestions falls back to MedicalTextExtractor when AI leaves profile_suggestions empty', () {
+    const item = ParsedAiReportItem(
+      type: RecordType.prescription,
+      title: '门诊处方（用药医嘱）',
+      correctedContent: '临床诊断：良性前列腺增生。用药：非那雄胺片 5mg 每日一次。',
+    );
+    final merged = AiExportFormatter.mergeProfileSuggestions(
+      parsedReports: const [item],
+    );
+    expect(merged.conditions, contains('良性前列腺增生'));
+    expect(merged.medications, contains('非那雄胺片'));
   });
 }

@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'shared/theme/app_theme.dart';
-import 'features/splash/splash_page.dart';
-import 'features/onboarding/onboarding_page.dart';
-import 'features/timeline/timeline_page.dart';
-import 'features/profile/profile_page.dart';
+import 'core/database/providers.dart';
 import 'features/ai_export/ai_export_page.dart';
+import 'features/onboarding/onboarding_page.dart';
+import 'features/profile/profile_page.dart';
 import 'features/settings/settings_page.dart';
+import 'features/splash/splash_page.dart';
+import 'features/timeline/timeline_page.dart';
+import 'shared/theme/app_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +23,7 @@ class HealthMateApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appStringsProvider);
     final fontSizePref = ref.watch(fontSizeProvider);
     final scale = switch (fontSizePref) {
       FontSizePreference.standard => 1.0,
@@ -30,7 +32,7 @@ class HealthMateApp extends ConsumerWidget {
     };
 
     return MaterialApp(
-      title: '健康助手',
+      title: s.appTitle,
       theme: AppTheme.light(),
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
@@ -44,23 +46,23 @@ class HealthMateApp extends ConsumerWidget {
       },
       initialRoute: '/splash',
       routes: {
-        '/splash':      (_) => const SplashPage(),
-        '/onboarding':  (_) => const OnboardingPage(),
-        '/home':        (_) => const MainShell(),
+        '/splash': (_) => const SplashPage(),
+        '/onboarding': (_) => const OnboardingPage(),
+        '/home': (_) => const MainShell(),
       },
     );
   }
 }
 
-/// 主界面壳（底部导航）
-class MainShell extends StatefulWidget {
+/// 主界面壳（底部导航：记录 / 档案 / AI / 设置）
+class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key});
 
   @override
-  State<MainShell> createState() => _MainShellState();
+  ConsumerState<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends ConsumerState<MainShell> {
   int _currentIndex = 0;
 
   final List<Widget> _pages = const [
@@ -72,6 +74,8 @@ class _MainShellState extends State<MainShell> {
 
   @override
   Widget build(BuildContext context) {
+    final s = ref.watch(appStringsProvider);
+
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
@@ -80,26 +84,26 @@ class _MainShellState extends State<MainShell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
         onDestinationSelected: (i) => setState(() => _currentIndex = i),
-        destinations: const [
+        destinations: [
           NavigationDestination(
-            icon: Icon(Icons.timeline_outlined),
-            selectedIcon: Icon(Icons.timeline),
-            label: '记录',
+            icon: const Icon(Icons.timeline_outlined),
+            selectedIcon: const Icon(Icons.timeline),
+            label: s.recordsTab,
           ),
           NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: '档案',
+            icon: const Icon(Icons.person_outline),
+            selectedIcon: const Icon(Icons.person),
+            label: s.profileTab,
           ),
           NavigationDestination(
-            icon: Icon(Icons.share_outlined),
-            selectedIcon: Icon(Icons.share),
-            label: '分享',
+            icon: const Icon(Icons.auto_awesome_outlined),
+            selectedIcon: const Icon(Icons.auto_awesome),
+            label: s.aiTab,
           ),
           NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: '设置',
+            icon: const Icon(Icons.settings_outlined),
+            selectedIcon: const Icon(Icons.settings),
+            label: s.settingsTab,
           ),
         ],
       ),

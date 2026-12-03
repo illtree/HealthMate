@@ -1,9 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
@@ -11,6 +9,7 @@ import '../database/profile_dao.dart';
 import '../database/record_dao.dart';
 import '../models/health_profile.dart';
 import '../models/health_record.dart';
+import 'privacy_scrubber.dart';
 
 class SharedRecordItem {
   final DateTime eventTime;
@@ -21,6 +20,7 @@ class SharedRecordItem {
   final Map<String, dynamic> structured;
   final List<String> tags;
   final String? photoBase64;
+  final List<String> photosBase64;
 
   const SharedRecordItem({
     required this.eventTime,
@@ -31,7 +31,18 @@ class SharedRecordItem {
     this.structured = const {},
     this.tags = const [],
     this.photoBase64,
+    this.photosBase64 = const [],
   });
+
+  List<String> get allPhotosBase64 {
+    if (photosBase64.isNotEmpty) {
+      return photosBase64.where((e) => e.trim().isNotEmpty).toList(growable: false);
+    }
+    if (photoBase64 != null && photoBase64!.trim().isNotEmpty) {
+      return [photoBase64!.trim()];
+    }
+    return const [];
+  }
 }
 
 class SharedProfileBundle {
@@ -50,14 +61,11 @@ class SharedProfileBundle {
   });
 
   int get photoCount =>
-      records.where((r) => r.photoBase64 != null && r.photoBase64!.isNotEmpty).length;
+      records.fold<int>(0, (sum, r) => sum + r.allPhotosBase64.length);
 }
 
 enum ProfileConflictStrategy {
-  /// 仅补充本机缺失项，冲突字段以本机为准
   keepLocal,
-
-  /// 以收到档案为准覆盖冲突基础字段，并更新同名慢病/用药/植入物详情
   overwriteWithIncoming,
 }
 
@@ -111,21 +119,21 @@ class FamilyImportResult {
   });
 }
 
-/// 档案与病历打包分享及本地导入重建服务
+/// 档案与病历打包分享及本地导入重建服务（绝不携带或导出任何 AI API Key）
 class FamilyShareService {
   static const int currentSchemaVersion = 1;
   static const _uuid = Uuid();
 
-  /// 构建可序列化的分享包 Map（纯内存操作，便于单测）
   static Map<String, dynamic> buildBundleMap({
     required HealthProfile profile,
     required List<HealthRecord> records,
     String? gender,
     Map<String, String>? photoBase64ByRecordId,
+    Map<String, List<String>>? photosBase64ByRecordId,
     DateTime? exportedAt,
   }) {
     final now = exportedAt ?? DateTime.now();
-    final cleanGender = (gender == '男' || gender == '女') ? gender : null;
+    final cleanGender = HealthProfileDao.normalizeGender(gender);
     return {
       'app': 'healthmate',
       'schemaVersion': currentSchemaVersion,
@@ -170,7 +178,11 @@ class FamilyShareService {
             .toList(),
       },
       'records': records.map((r) {
-        final photoB64 = photoBase64ByRecordId?[r.id];
+        final photoList = photosBase64ByRecordId?[r.id];
+        final singleB64 = photoBase64ByRecordId?[r.id];
+        final firstB64 = (photoList != null && photoList.isNotEmpty)
+            ? photoList.first
+            : singleB64;
         return {
           'eventTime': r.eventTime.toIso8601String(),
           'uploadTime': r.uploadTime.toIso8601String(),
@@ -179,30 +191,30 @@ class FamilyShareService {
           'content': r.content,
           'structured': r.structured,
           'tags': r.tags,
-          if (photoB64 != null && photoB64.isNotEmpty) 'photoBase64': photoB64,
+          if (firstB64 != null && firstB64.isNotEmpty) 'photoBase64': firstB64,
+          if (photoList != null && photoList.length > 1) 'photosBase64': photoList,
         };
       }).toList(),
     };
   }
 
-  /// 解析分享包字节（UTF-8 JSON）
   static SharedProfileBundle parseBundleBytes(Uint8List bytes) {
     final text = utf8.decode(bytes);
     final dynamic decoded = jsonDecode(text);
     if (decoded is! Map<String, dynamic> || decoded['app'] != 'healthmate') {
-      throw const FormatException('所选文件不是有效的「健康助手」档案分享包');
+      throw const FormatException('Invalid HealthMate archive file');
     }
 
     final profileMap = decoded['profile'];
     final recordsList = decoded['records'];
     if (profileMap is! Map<String, dynamic> || recordsList is! List) {
-      throw const FormatException('分享包数据结构不完整，无法导入');
+      throw const FormatException('Incomplete archive structure');
     }
 
     final now = DateTime.now();
     final name = (profileMap['name']?.toString() ?? '').trim();
     if (name.isEmpty) {
-      throw const FormatException('分享包中缺少档案姓名');
+      throw const FormatException('Missing profile name in archive');
     }
 
     final birthStr = profileMap['birthDate']?.toString();
@@ -314,6 +326,12 @@ class FamilyShareService {
               .toList() ??
           <String>[];
 
+      final photosList = (raw['photosBase64'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          const <String>[];
+
       records.add(SharedRecordItem(
         eventTime: eventTime,
         uploadTime: uploadTime,
@@ -323,14 +341,14 @@ class FamilyShareService {
         structured: structured,
         tags: tags,
         photoBase64: raw['photoBase64']?.toString(),
+        photosBase64: photosList,
       ));
     }
 
     final exportedAt =
         DateTime.tryParse(decoded['exportedAt']?.toString() ?? '') ?? now;
-    final rawGender = profileMap['gender']?.toString().trim();
     final profileGender =
-        (rawGender == '男' || rawGender == '女') ? rawGender : null;
+        HealthProfileDao.normalizeGender(profileMap['gender']?.toString());
 
     return SharedProfileBundle(
       schemaVersion: (decoded['schemaVersion'] as num?)?.toInt() ?? 1,
@@ -341,334 +359,297 @@ class FamilyShareService {
     );
   }
 
-  static String _fmtDay(DateTime d) =>
-      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  static Future<SharedProfileBundle> parseBundleInIsolate(Uint8List bytes) {
+    return Isolate.run(() => parseBundleBytes(bytes));
+  }
 
-  /// 对比本机同名档案与收到分享包的差异，供导入弹窗清晰告知用户
+  static String _buildFingerprint(
+    DateTime eventTime,
+    RecordType type,
+    String content,
+  ) {
+    final compact = content.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+    return '${eventTime.toIso8601String()}|${type.name}|$compact';
+  }
+
+  static String _normKey(String raw) => raw.trim().toLowerCase();
+
   static ProfileDiffSummary analyzeMergeDiff({
     required HealthProfile local,
     String? localGender,
     required List<HealthRecord> existingRecords,
     required SharedProfileBundle bundle,
+    bool isEnglish = false,
   }) {
     final incoming = bundle.profile;
-    final diffs = <String>[];
+    final basicDiffs = <String>[];
 
-    final lGender = (localGender ?? '').trim();
-    final iGender = (bundle.profileGender ?? '').trim();
-    if (lGender.isNotEmpty && iGender.isNotEmpty && lGender != iGender) {
-      diffs.add('性别：本机「$lGender」 vs 收到「$iGender」');
+    final normLocalGender = HealthProfileDao.normalizeGender(localGender);
+    final normIncomingGender =
+        HealthProfileDao.normalizeGender(bundle.profileGender);
+    if (normLocalGender != null &&
+        normIncomingGender != null &&
+        normLocalGender != normIncomingGender) {
+      basicDiffs.add(isEnglish
+          ? 'Gender: ${HealthProfileDao.displayGender(normLocalGender, isEnglish: true)} -> ${HealthProfileDao.displayGender(normIncomingGender, isEnglish: true)}'
+          : '性别：$normLocalGender → $normIncomingGender');
     }
 
-    if (local.birthDate != null && incoming.birthDate != null) {
-      final lDay = _fmtDay(local.birthDate!);
-      final iDay = _fmtDay(incoming.birthDate!);
-      if (lDay != iDay) {
-        diffs.add('出生日期：本机「$lDay」 vs 收到「$iDay」');
-      }
+    if (local.birthDate != null &&
+        incoming.birthDate != null &&
+        (local.birthDate!.year != incoming.birthDate!.year ||
+            local.birthDate!.month != incoming.birthDate!.month ||
+            local.birthDate!.day != incoming.birthDate!.day)) {
+      basicDiffs.add(isEnglish
+          ? 'Birth Date: ${local.birthDate!.year}-${local.birthDate!.month}-${local.birthDate!.day} -> ${incoming.birthDate!.year}-${incoming.birthDate!.month}-${incoming.birthDate!.day}'
+          : '出生日期：${local.birthDate!.year}-${local.birthDate!.month}-${local.birthDate!.day} → ${incoming.birthDate!.year}-${incoming.birthDate!.month}-${incoming.birthDate!.day}');
     }
 
-    final lBlood = (local.bloodType ?? '').trim();
-    final iBlood = (incoming.bloodType ?? '').trim();
-    if (lBlood.isNotEmpty && iBlood.isNotEmpty && lBlood != iBlood) {
-      diffs.add('血型：本机「$lBlood」 vs 收到「$iBlood」');
+    if ((local.bloodType ?? '').isNotEmpty &&
+        (incoming.bloodType ?? '').isNotEmpty &&
+        local.bloodType != incoming.bloodType) {
+      basicDiffs.add(isEnglish
+          ? 'Blood Type: ${local.bloodType} -> ${incoming.bloodType}'
+          : '血型：${local.bloodType} → ${incoming.bloodType}');
     }
 
-    final localAllergies = local.allergies.map((e) => e.trim()).toSet();
+    final localAllergySet = local.allergies.map(_normKey).toSet();
     final newAllergies = incoming.allergies
-        .where((a) => a.trim().isNotEmpty && !localAllergies.contains(a.trim()))
+        .where((a) => !localAllergySet.contains(_normKey(a)))
         .length;
 
     final localCondMap = {
-      for (final c in local.conditions) c.name.trim(): c,
+      for (final c in local.conditions) _normKey(c.name): c,
     };
     var newConds = 0;
     var updatedConds = 0;
     for (final c in incoming.conditions) {
-      final existing = localCondMap[c.name.trim()];
-      if (existing == null) {
+      final ex = localCondMap[_normKey(c.name)];
+      if (ex == null) {
         newConds++;
-      } else if ((existing.diagnosedYear ?? '').trim() !=
-              (c.diagnosedYear ?? '').trim() ||
-          (existing.notes ?? '').trim() != (c.notes ?? '').trim()) {
+      } else if ((c.diagnosedYear ?? '').isNotEmpty &&
+              ex.diagnosedYear != c.diagnosedYear ||
+          (c.notes ?? '').isNotEmpty && ex.notes != c.notes) {
         updatedConds++;
       }
     }
 
     final localMedMap = {
-      for (final m in local.currentMedications) m.name.trim(): m,
+      for (final m in local.currentMedications) _normKey(m.name): m,
     };
     var newMeds = 0;
     var updatedMeds = 0;
     for (final m in incoming.currentMedications) {
-      final existing = localMedMap[m.name.trim()];
-      if (existing == null) {
+      final ex = localMedMap[_normKey(m.name)];
+      if (ex == null) {
         newMeds++;
-      } else if ((existing.dosage ?? '').trim() != (m.dosage ?? '').trim() ||
-          (existing.frequency ?? '').trim() != (m.frequency ?? '').trim() ||
-          (existing.purpose ?? '').trim() != (m.purpose ?? '').trim() ||
-          existing.isActive != m.isActive) {
+      } else if ((m.dosage ?? '').isNotEmpty && ex.dosage != m.dosage ||
+          (m.frequency ?? '').isNotEmpty && ex.frequency != m.frequency ||
+          ex.isActive != m.isActive) {
         updatedMeds++;
       }
     }
 
-    final localImplantMap = {
-      for (final i in local.implants) i.name.trim(): i,
+    final localImpMap = {
+      for (final i in local.implants) _normKey(i.name): i,
     };
-    var newImplants = 0;
-    var updatedImplants = 0;
+    var newImps = 0;
+    var updatedImps = 0;
     for (final i in incoming.implants) {
-      final existing = localImplantMap[i.name.trim()];
-      if (existing == null) {
-        newImplants++;
-      } else if ((existing.brand ?? '').trim() != (i.brand ?? '').trim() ||
-          (existing.implantDate ?? '').trim() !=
-              (i.implantDate ?? '').trim() ||
-          (existing.notes ?? '').trim() != (i.notes ?? '').trim()) {
-        updatedImplants++;
+      final ex = localImpMap[_normKey(i.name)];
+      if (ex == null) {
+        newImps++;
+      } else if ((i.brand ?? '').isNotEmpty && ex.brand != i.brand ||
+          (i.notes ?? '').isNotEmpty && ex.notes != i.notes) {
+        updatedImps++;
       }
     }
 
-    final contactKeys = local.emergencyContacts
-        .map((c) => '${c.name.trim()}|${c.phone.trim()}')
+    final localContactKeys = local.emergencyContacts
+        .map((c) => '${_normKey(c.name)}|${c.phone.trim()}')
         .toSet();
     final newContacts = incoming.emergencyContacts
         .where(
-          (c) => !contactKeys.contains('${c.name.trim()}|${c.phone.trim()}'),
+          (c) => !localContactKeys
+              .contains('${_normKey(c.name)}|${c.phone.trim()}'),
         )
         .length;
 
-    var dupRecords = 0;
+    final existingFps = existingRecords
+        .map((r) => _buildFingerprint(r.eventTime, r.type, r.content))
+        .toSet();
+    var newRecs = 0;
+    var dupRecs = 0;
     for (final item in bundle.records) {
-      if (isDuplicateRecord(item, existingRecords)) {
-        dupRecords++;
+      final fp = _buildFingerprint(item.eventTime, item.type, item.content);
+      if (existingFps.contains(fp)) {
+        dupRecs++;
+      } else {
+        existingFps.add(fp);
+        newRecs++;
       }
     }
 
     return ProfileDiffSummary(
-      basicDiffs: diffs,
+      basicDiffs: basicDiffs,
       newAllergiesCount: newAllergies,
       newConditionsCount: newConds,
       updatedConditionsCount: updatedConds,
       newMedicationsCount: newMeds,
       updatedMedicationsCount: updatedMeds,
-      newImplantsCount: newImplants,
-      updatedImplantsCount: updatedImplants,
+      newImplantsCount: newImps,
+      updatedImplantsCount: updatedImps,
       newContactsCount: newContacts,
-      newRecordsCount: bundle.records.length - dupRecords,
-      duplicateRecordsCount: dupRecords,
+      newRecordsCount: newRecs,
+      duplicateRecordsCount: dupRecs,
     );
   }
 
-  /// 将分享档案信息合并到本地已有同名档案（支持本机优先仅补空，或以收到内容更新同名差异项）
   static HealthProfile mergeProfiles(
     HealthProfile local,
     HealthProfile incoming, {
     ProfileConflictStrategy strategy = ProfileConflictStrategy.keepLocal,
   }) {
-    final mergedAllergies = {...local.allergies, ...incoming.allergies}.toList();
+    final overwrite = strategy == ProfileConflictStrategy.overwriteWithIncoming;
 
-    final localCondMap = {
-      for (final c in local.conditions) c.name.trim(): c,
-    };
-    final mergedConditions = <ChronicCondition>[];
-    if (strategy == ProfileConflictStrategy.overwriteWithIncoming) {
-      final incCondMap = {
-        for (final c in incoming.conditions) c.name.trim(): c,
-      };
-      for (final c in local.conditions) {
-        final inc = incCondMap[c.name.trim()];
-        if (inc == null) {
-          mergedConditions.add(c);
-        } else {
-          mergedConditions.add(ChronicCondition(
-            name: c.name,
-            diagnosedYear: (inc.diagnosedYear ?? '').trim().isNotEmpty
-                ? inc.diagnosedYear
-                : c.diagnosedYear,
-            notes: (inc.notes ?? '').trim().isNotEmpty ? inc.notes : c.notes,
-          ));
-        }
-      }
-      for (final c in incoming.conditions) {
-        if (!localCondMap.containsKey(c.name.trim())) {
-          mergedConditions.add(c);
-        }
-      }
-    } else {
-      mergedConditions.addAll(local.conditions);
-      mergedConditions.addAll(
-        incoming.conditions.where((c) => !localCondMap.containsKey(c.name.trim())),
-      );
+    final allergies = <String>[...local.allergies];
+    final allergySet = local.allergies.map(_normKey).toSet();
+    for (final a in incoming.allergies) {
+      if (allergySet.add(_normKey(a))) allergies.add(a);
     }
 
-    final localMedMap = {
-      for (final m in local.currentMedications) m.name.trim(): m,
+    final conditions = <ChronicCondition>[...local.conditions];
+    final condIdx = <String, int>{
+      for (var i = 0; i < conditions.length; i++) _normKey(conditions[i].name): i,
     };
-    final mergedMeds = <Medication>[];
-    if (strategy == ProfileConflictStrategy.overwriteWithIncoming) {
-      final incMedMap = {
-        for (final m in incoming.currentMedications) m.name.trim(): m,
-      };
-      for (final m in local.currentMedications) {
-        final inc = incMedMap[m.name.trim()];
-        if (inc == null) {
-          mergedMeds.add(m);
-        } else {
-          mergedMeds.add(Medication(
-            id: m.id,
-            name: m.name,
-            dosage: inc.dosage ?? m.dosage,
-            frequency: inc.frequency ?? m.frequency,
-            purpose: inc.purpose ?? m.purpose,
-            isActive: inc.isActive,
-            startDate: inc.startDate ?? m.startDate,
-          ));
-        }
+    for (final c in incoming.conditions) {
+      final idx = condIdx[_normKey(c.name)];
+      if (idx == null) {
+        condIdx[_normKey(c.name)] = conditions.length;
+        conditions.add(c);
+      } else if (overwrite) {
+        conditions[idx] = ChronicCondition(
+          name: conditions[idx].name,
+          diagnosedYear: c.diagnosedYear ?? conditions[idx].diagnosedYear,
+          notes: c.notes ?? conditions[idx].notes,
+        );
       }
-      for (final m in incoming.currentMedications) {
-        if (!localMedMap.containsKey(m.name.trim())) {
-          mergedMeds.add(m);
-        }
-      }
-    } else {
-      mergedMeds.addAll(local.currentMedications);
-      mergedMeds.addAll(
-        incoming.currentMedications
-            .where((m) => !localMedMap.containsKey(m.name.trim())),
-      );
     }
 
-    final localImplantMap = {
-      for (final i in local.implants) i.name.trim(): i,
+    final medications = <Medication>[...local.currentMedications];
+    final medIdx = <String, int>{
+      for (var i = 0; i < medications.length; i++) _normKey(medications[i].name): i,
     };
-    final mergedImplants = <MedicalImplant>[];
-    if (strategy == ProfileConflictStrategy.overwriteWithIncoming) {
-      final incImplantMap = {
-        for (final i in incoming.implants) i.name.trim(): i,
-      };
-      for (final i in local.implants) {
-        final inc = incImplantMap[i.name.trim()];
-        if (inc == null) {
-          mergedImplants.add(i);
-        } else {
-          mergedImplants.add(MedicalImplant(
-            id: i.id,
-            name: i.name,
-            brand: (inc.brand ?? '').trim().isNotEmpty ? inc.brand : i.brand,
-            implantDate: (inc.implantDate ?? '').trim().isNotEmpty
-                ? inc.implantDate
-                : i.implantDate,
-            notes: (inc.notes ?? '').trim().isNotEmpty ? inc.notes : i.notes,
-          ));
-        }
+    for (final m in incoming.currentMedications) {
+      final idx = medIdx[_normKey(m.name)];
+      if (idx == null) {
+        medIdx[_normKey(m.name)] = medications.length;
+        medications.add(m);
+      } else if (overwrite) {
+        medications[idx] = Medication(
+          id: medications[idx].id,
+          name: medications[idx].name,
+          dosage: m.dosage ?? medications[idx].dosage,
+          frequency: m.frequency ?? medications[idx].frequency,
+          purpose: m.purpose ?? medications[idx].purpose,
+          isActive: m.isActive,
+          startDate: m.startDate ?? medications[idx].startDate,
+        );
       }
-      for (final i in incoming.implants) {
-        if (!localImplantMap.containsKey(i.name.trim())) {
-          mergedImplants.add(i);
-        }
-      }
-    } else {
-      mergedImplants.addAll(local.implants);
-      mergedImplants.addAll(
-        incoming.implants.where((i) => !localImplantMap.containsKey(i.name.trim())),
-      );
     }
 
-    final contactKeys = local.emergencyContacts
-        .map((c) => '${c.name.trim()}|${c.phone.trim()}')
+    final implants = <MedicalImplant>[...local.implants];
+    final impIdx = <String, int>{
+      for (var i = 0; i < implants.length; i++) _normKey(implants[i].name): i,
+    };
+    for (final i in incoming.implants) {
+      final idx = impIdx[_normKey(i.name)];
+      if (idx == null) {
+        impIdx[_normKey(i.name)] = implants.length;
+        implants.add(i);
+      } else if (overwrite) {
+        implants[idx] = MedicalImplant(
+          id: implants[idx].id,
+          name: implants[idx].name,
+          brand: i.brand ?? implants[idx].brand,
+          implantDate: i.implantDate ?? implants[idx].implantDate,
+          notes: i.notes ?? implants[idx].notes,
+        );
+      }
+    }
+
+    final contacts = <EmergencyContact>[...local.emergencyContacts];
+    final contactKeys = contacts
+        .map((c) => '${_normKey(c.name)}|${c.phone.trim()}')
         .toSet();
-    final mergedContacts = [
-      ...local.emergencyContacts,
-      ...incoming.emergencyContacts.where(
-        (c) => !contactKeys.contains('${c.name.trim()}|${c.phone.trim()}'),
-      ),
-    ];
-
-    final localBlood = (local.bloodType ?? '').trim();
-    final incBlood = (incoming.bloodType ?? '').trim();
-    final resolvedBirthDate =
-        strategy == ProfileConflictStrategy.overwriteWithIncoming
-            ? (incoming.birthDate ?? local.birthDate)
-            : (local.birthDate ?? incoming.birthDate);
-    final resolvedBloodType =
-        strategy == ProfileConflictStrategy.overwriteWithIncoming
-            ? (incBlood.isNotEmpty ? incBlood : (localBlood.isNotEmpty ? localBlood : null))
-            : (localBlood.isNotEmpty ? localBlood : (incBlood.isNotEmpty ? incBlood : null));
+    for (final c in incoming.emergencyContacts) {
+      final key = '${_normKey(c.name)}|${c.phone.trim()}';
+      if (contactKeys.add(key)) contacts.add(c);
+    }
 
     return HealthProfile(
       id: local.id,
       name: local.name,
       avatarPath: local.avatarPath,
-      birthDate: resolvedBirthDate,
-      bloodType: resolvedBloodType,
-      allergies: mergedAllergies,
-      conditions: mergedConditions,
-      currentMedications: mergedMeds,
-      implants: mergedImplants,
-      emergencyContacts: mergedContacts,
+      birthDate: overwrite
+          ? (incoming.birthDate ?? local.birthDate)
+          : (local.birthDate ?? incoming.birthDate),
+      bloodType: overwrite
+          ? (incoming.bloodType ?? local.bloodType)
+          : (local.bloodType ?? incoming.bloodType),
+      allergies: allergies,
+      conditions: conditions,
+      currentMedications: medications,
+      implants: implants,
+      emergencyContacts: contacts,
       createdAt: local.createdAt,
       updatedAt: DateTime.now(),
     );
   }
 
-  /// 判断待导入记录是否已在本地存在（同一天 + 同类型 + 相同正文视为重复）
-  static bool isDuplicateRecord(
-      SharedRecordItem item, List<HealthRecord> existing) {
-    final trimmed = item.content.trim();
-    return existing.any((r) =>
-        r.type == item.type &&
-        r.eventTime.year == item.eventTime.year &&
-        r.eventTime.month == item.eventTime.month &&
-        r.eventTime.day == item.eventTime.day &&
-        r.content.trim() == trimmed);
-  }
-
-  /// 导出当前档案和病历到临时 JSON 文件，供系统分享/微信发送
   static Future<File> exportProfileToFile({
     required HealthProfile profile,
     required HealthRecordDao recordDao,
     String? gender,
     bool includePhotos = true,
+    bool isEnglish = false,
   }) async {
     final records = await recordDao.exportAll(profile.id);
-    final photoMap = <String, String>{};
+    final photosById = <String, List<String>>{};
 
     if (includePhotos) {
       for (final r in records) {
-        final b64 = await _encodePhotoForShare(r.rawFilePath);
-        if (b64 != null) {
-          photoMap[r.id] = b64;
+        final encodedList = <String>[];
+        for (final path in r.photoPaths) {
+          final compressed = await PrivacyScrubber.resizePhotoForAiIsolate(path);
+          if (compressed != null && compressed.isNotEmpty) {
+            encodedList.add(base64Encode(compressed));
+          }
+        }
+        if (encodedList.isNotEmpty) {
+          photosById[r.id] = encodedList;
         }
       }
     }
 
-    final bundleMap = buildBundleMap(
+    final map = buildBundleMap(
       profile: profile,
       records: records,
       gender: gender,
-      photoBase64ByRecordId: photoMap,
+      photosBase64ByRecordId: photosById,
     );
 
-    final jsonStr = await Isolate.run(() => jsonEncode(bundleMap));
-    final tempDir = await getTemporaryDirectory();
+    final dir = await getTemporaryDirectory();
     final safeName = profile.name
         .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
+        .trim();
     final fileName =
-        '${safeName.isEmpty ? '健康档案' : safeName}_健康分享_${DateTime.now().millisecondsSinceEpoch}.hmshare.json';
-    final outFile = File(p.join(tempDir.path, fileName));
-    await outFile.writeAsString(jsonStr, flush: true);
+        'healthmate_${safeName.isEmpty ? 'profile' : safeName}_${DateTime.now().millisecondsSinceEpoch}.hmshare.json';
+    final outFile = File(p.join(dir.path, fileName));
+    await outFile.writeAsString(jsonEncode(map), flush: true);
     return outFile;
   }
 
-  /// 解析用户选择的分享文件
-  static Future<SharedProfileBundle> parseBundleInIsolate(
-      Uint8List bytes) async {
-    return Isolate.run(() => parseBundleBytes(bytes));
-  }
-
-  /// 将分享包写入本地 SQLCipher 数据库（支持新建独立档案或合并到同名档案）
   static Future<FamilyImportResult> importBundleToDatabase({
     required SharedProfileBundle bundle,
     required HealthProfileDao profileDao,
@@ -677,83 +658,97 @@ class FamilyShareService {
     ProfileConflictStrategy conflictStrategy = ProfileConflictStrategy.keepLocal,
     String? customNewName,
   }) async {
+    final String targetProfileId;
+    final String targetProfileName;
+    final Set<String> existingFps = <String>{};
+    final bool merged = mergeTarget != null;
+
+    if (mergeTarget != null) {
+      final updated = mergeProfiles(
+        mergeTarget,
+        bundle.profile,
+        strategy: conflictStrategy,
+      );
+      await profileDao.updateProfile(updated);
+      final incomingGender = HealthProfileDao.normalizeGender(bundle.profileGender);
+      if (incomingGender != null) {
+        final localGender = await profileDao.getProfileGender(mergeTarget.id);
+        if (localGender == null ||
+            conflictStrategy == ProfileConflictStrategy.overwriteWithIncoming) {
+          await profileDao.updateProfileGender(mergeTarget.id, incomingGender);
+        }
+      }
+      targetProfileId = updated.id;
+      targetProfileName = updated.name;
+
+      final existingRecords = await recordDao.exportAll(mergeTarget.id);
+      for (final r in existingRecords) {
+        existingFps.add(_buildFingerprint(r.eventTime, r.type, r.content));
+      }
+    } else {
+      final newProfile = HealthProfile(
+        id: _uuid.v4(),
+        name: (customNewName != null && customNewName.trim().isNotEmpty)
+            ? customNewName.trim()
+            : bundle.profile.name,
+        birthDate: bundle.profile.birthDate,
+        bloodType: bundle.profile.bloodType,
+        allergies: bundle.profile.allergies,
+        conditions: bundle.profile.conditions,
+        currentMedications: bundle.profile.currentMedications,
+        implants: bundle.profile.implants,
+        emergencyContacts: bundle.profile.emergencyContacts,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      );
+      await profileDao.insertProfile(newProfile);
+      final incomingGender = HealthProfileDao.normalizeGender(bundle.profileGender);
+      if (incomingGender != null) {
+        await profileDao.updateProfileGender(newProfile.id, incomingGender);
+      }
+      targetProfileId = newProfile.id;
+      targetProfileName = newProfile.name;
+    }
+
     final appDir = await getApplicationDocumentsDirectory();
     final photosDir = Directory(p.join(appDir.path, 'photos'));
     if (!await photosDir.exists()) {
       await photosDir.create(recursive: true);
     }
 
-    late final String targetProfileId;
-    late final String targetProfileName;
-    List<HealthRecord> existingRecords = const [];
+    var imported = 0;
+    var skipped = 0;
+    var imgSeq = 0;
+    final stamp = DateTime.now().millisecondsSinceEpoch;
 
-    if (mergeTarget != null) {
-      final merged = mergeProfiles(
-        mergeTarget,
-        bundle.profile,
-        strategy: conflictStrategy,
-      );
-      await profileDao.updateProfile(merged);
-      if (bundle.profileGender != null) {
-        final existingGender = await profileDao.getProfileGender(merged.id);
-        if (existingGender == null ||
-            conflictStrategy == ProfileConflictStrategy.overwriteWithIncoming) {
-          await profileDao.updateProfileGender(merged.id, bundle.profileGender);
-        }
-      }
-      targetProfileId = merged.id;
-      targetProfileName = merged.name;
-      existingRecords = await recordDao.exportAll(merged.id);
-    } else {
-      final incoming = bundle.profile;
-      final created = HealthProfile(
-        id: _uuid.v4(),
-        name: (customNewName != null && customNewName.trim().isNotEmpty)
-            ? customNewName.trim()
-            : incoming.name,
-        birthDate: incoming.birthDate,
-        bloodType: incoming.bloodType,
-        allergies: incoming.allergies,
-        conditions: incoming.conditions,
-        currentMedications: incoming.currentMedications,
-        implants: incoming.implants,
-        emergencyContacts: incoming.emergencyContacts,
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-      );
-      await profileDao.insertProfile(created);
-      if (bundle.profileGender != null) {
-        await profileDao.updateProfileGender(created.id, bundle.profileGender);
-      }
-      targetProfileId = created.id;
-      targetProfileName = created.name;
-    }
-
-    final toInsert = <HealthRecord>[];
-    int skipped = 0;
-
-    for (var i = 0; i < bundle.records.length; i++) {
-      final item = bundle.records[i];
-      if (mergeTarget != null && isDuplicateRecord(item, existingRecords)) {
+    for (final item in bundle.records) {
+      final fp = _buildFingerprint(item.eventTime, item.type, item.content);
+      if (existingFps.contains(fp)) {
         skipped++;
         continue;
       }
+      existingFps.add(fp);
 
-      String? savedPhotoPath;
-      final b64 = item.photoBase64;
-      if (b64 != null && b64.isNotEmpty) {
+      final savedPhotoPaths = <String>[];
+      for (final b64 in item.allPhotosBase64) {
         try {
-          final imgBytes = await Isolate.run(() => base64Decode(b64));
-          final ts = DateTime.now().millisecondsSinceEpoch;
-          final outPhoto = File(p.join(photosDir.path, 'shared_${ts}_$i.jpg'));
-          await outPhoto.writeAsBytes(imgBytes, flush: true);
-          savedPhotoPath = outPhoto.path;
-        } catch (_) {
-          savedPhotoPath = null;
-        }
+          final rawBytes = base64Decode(b64);
+          final file = File(
+            p.join(photosDir.path, 'share_${stamp}_${imgSeq++}.jpg'),
+          );
+          await file.writeAsBytes(rawBytes, flush: true);
+          savedPhotoPaths.add(file.path);
+        } catch (_) {}
       }
 
-      toInsert.add(HealthRecord(
+      final structured = Map<String, dynamic>.from(item.structured);
+      if (savedPhotoPaths.length > 1) {
+        structured[HealthRecord.kStructuredPhotoPathsKey] = savedPhotoPaths;
+      } else {
+        structured.remove(HealthRecord.kStructuredPhotoPathsKey);
+      }
+
+      final record = HealthRecord(
         id: _uuid.v4(),
         profileId: targetProfileId,
         eventTime: item.eventTime,
@@ -761,48 +756,20 @@ class FamilyShareService {
         source: item.source,
         type: item.type,
         content: item.content,
-        rawFilePath: savedPhotoPath,
-        structured: item.structured,
+        rawFilePath: savedPhotoPaths.isNotEmpty ? savedPhotoPaths.first : null,
+        structured: structured,
         tags: item.tags,
-      ));
-    }
-
-    if (toInsert.isNotEmpty) {
-      await recordDao.insertBatch(toInsert);
+      );
+      await recordDao.insert(record);
+      imported++;
     }
 
     return FamilyImportResult(
       profileId: targetProfileId,
       profileName: targetProfileName,
-      importedRecords: toInsert.length,
+      importedRecords: imported,
       skippedDuplicates: skipped,
-      mergedIntoExisting: mergeTarget != null,
+      mergedIntoExisting: merged,
     );
-  }
-
-  static Future<String?> _encodePhotoForShare(String? path) async {
-    if (path == null || path.isEmpty) return null;
-    final file = File(path);
-    if (!await file.exists()) return null;
-    final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) return null;
-
-    return Isolate.run(() {
-      if (bytes.length <= 1200 * 1024) {
-        return base64Encode(bytes);
-      }
-      final decoded = img.decodeImage(bytes);
-      if (decoded == null) return base64Encode(bytes);
-      final baked = img.bakeOrientation(decoded);
-      final maxDim = math.max(baked.width, baked.height);
-      final resized = maxDim > 1600
-          ? img.copyResize(
-              baked,
-              width: baked.width >= baked.height ? 1600 : null,
-              height: baked.height > baked.width ? 1600 : null,
-            )
-          : baked;
-      return base64Encode(img.encodeJpg(resized, quality: 84));
-    });
   }
 }

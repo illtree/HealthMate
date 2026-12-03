@@ -1,1171 +1,848 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/database/profile_dao.dart';
 import '../../core/database/providers.dart';
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_profile.dart';
-import '../../core/services/medical_text_extractor.dart';
-import '../../shared/widgets/id_card_scan_helper.dart';
+import '../../core/services/external_share_service.dart';
+import '../../core/services/family_share_service.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
-import '../emergency/emergency_page.dart';
-import '../settings/reminder_page.dart';
-import '../timeline/record_detail_page.dart';
 
-/// 健康档案页（连接真实数据）
 class ProfilePage extends ConsumerWidget {
   const ProfilePage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appStringsProvider);
     final profileAsync = ref.watch(currentProfileProvider);
-    final gender = ref.watch(currentProfileGenderProvider).valueOrNull;
+    final genderAsync = ref.watch(currentProfileGenderProvider);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('健康档案'),
+        title: Text(s.profileTab),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.folder_shared_outlined),
+            tooltip: s.shareArchive,
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const ArchiveSharePage(),
+              ),
+            ),
+          ),
           const ProfileSwitcherButton(),
-          profileAsync.whenOrNull(
-            data: (profile) => profile != null
-                ? IconButton(
-                    icon: const Icon(Icons.edit),
-                    tooltip: '编辑基本信息',
-                    onPressed: () =>
-                        _editBasicInfo(context, ref, profile, gender),
-                  )
-                : null,
-          ) ?? const SizedBox.shrink(),
         ],
       ),
       body: profileAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.error_outline, size: 48, color: Colors.red),
-              const SizedBox(height: 16),
-              Text('加载失败：$e', textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () => ref.refresh(currentProfileProvider),
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
+        error: (e, _) => Center(child: Text('${s.loadFailed}: $e')),
         data: (profile) {
           if (profile == null) {
             return Center(
               child: Padding(
-                padding: const EdgeInsets.all(32),
+                padding: const EdgeInsets.all(24),
                 child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.person_outline,
-                      size: 72,
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withValues(alpha: 0.45),
+                    Icon(Icons.person_outline, size: 72, color: Colors.grey[400]),
+                    const SizedBox(height: 16),
+                    Text(
+                      s.isEnglish ? 'No active profile' : '当前暂无健康档案',
+                      style: const TextStyle(fontSize: 20),
                     ),
                     const SizedBox(height: 16),
-                    Text('尚未建立健康档案',
-                        style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '建立档案后可管理过敏史、慢性病、用药及急救卡；也可以到“分享 -> 分享档案”直接导入已有档案。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 15, color: Colors.grey),
-                    ),
-                    const SizedBox(height: 24),
                     ElevatedButton.icon(
                       onPressed: () => showCreateProfileDialog(context, ref),
                       icon: const Icon(Icons.person_add_alt_1),
-                      label: const Text('新建档案', style: TextStyle(fontSize: 18)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF1A7A6E),
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(200, 52),
-                      ),
+                      label: Text(s.isEnglish ? 'Create Profile' : '新建健康档案'),
                     ),
                   ],
                 ),
               ),
             );
           }
-          return _ProfileBody(profile: profile, gender: gender);
+
+          final gender = genderAsync.valueOrNull;
+          final genderDisplay =
+              HealthProfileDao.displayGender(gender, isEnglish: s.isEnglish);
+          final birthText = profile.birthDate != null
+              ? '${profile.birthDate!.year}-${profile.birthDate!.month.toString().padLeft(2, '0')}-${profile.birthDate!.day.toString().padLeft(2, '0')}'
+              : (s.isEnglish ? 'Not set' : '未设置');
+
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              // ── 基本信息卡片 ──
+              _SectionCard(
+                title: s.basicInfo,
+                icon: Icons.badge_outlined,
+                actionLabel: s.edit,
+                onAction: () => _editBasicInfo(context, ref, profile, gender, s),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _InfoRow(
+                      label: s.isEnglish ? 'Name' : '姓名',
+                      value: profile.name,
+                    ),
+                    _InfoRow(
+                      label: s.isEnglish ? 'Gender' : '性别',
+                      value: genderDisplay.isNotEmpty
+                          ? genderDisplay
+                          : (s.isEnglish ? 'Not set' : '未设置'),
+                    ),
+                    _InfoRow(
+                      label: s.isEnglish ? 'Birth Date' : '出生日期',
+                      value: birthText,
+                    ),
+                    _InfoRow(
+                      label: s.isEnglish ? 'Blood Type' : '血型',
+                      value: profile.bloodType?.isNotEmpty == true
+                          ? profile.bloodType!
+                          : (s.isEnglish ? 'Not set' : '未设置'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // ── 过敏史 ──
+              _SectionCard(
+                title: s.allergies,
+                icon: Icons.warning_amber_rounded,
+                accentColor: Colors.orange.shade800,
+                actionLabel: s.isEnglish ? '+ Add' : '+ 添加',
+                onAction: () => _addSimpleItem(
+                  context: context,
+                  ref: ref,
+                  profile: profile,
+                  title: s.allergies,
+                  hint: s.isEnglish ? 'e.g. Penicillin, Seafood' : '例如：青霉素、海鲜',
+                  onSave: (val) => HealthProfile(
+                    id: profile.id,
+                    name: profile.name,
+                    avatarPath: profile.avatarPath,
+                    birthDate: profile.birthDate,
+                    bloodType: profile.bloodType,
+                    allergies: [...profile.allergies, val],
+                    conditions: profile.conditions,
+                    currentMedications: profile.currentMedications,
+                    implants: profile.implants,
+                    emergencyContacts: profile.emergencyContacts,
+                    createdAt: profile.createdAt,
+                    updatedAt: DateTime.now(),
+                  ),
+                ),
+                child: profile.allergies.isEmpty
+                    ? _EmptyLine(s.isEnglish ? 'None recorded' : '暂无记录')
+                    : Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: profile.allergies
+                            .map((a) => Chip(
+                                  label: Text(a, style: const TextStyle(fontSize: 15)),
+                                  backgroundColor: Colors.orange.shade50,
+                                  deleteIcon: const Icon(Icons.close, size: 18),
+                                  onDeleted: () => _saveUpdatedProfile(
+                                    ref,
+                                    HealthProfile(
+                                      id: profile.id,
+                                      name: profile.name,
+                                      avatarPath: profile.avatarPath,
+                                      birthDate: profile.birthDate,
+                                      bloodType: profile.bloodType,
+                                      allergies: profile.allergies
+                                          .where((e) => e != a)
+                                          .toList(),
+                                      conditions: profile.conditions,
+                                      currentMedications:
+                                          profile.currentMedications,
+                                      implants: profile.implants,
+                                      emergencyContacts:
+                                          profile.emergencyContacts,
+                                      createdAt: profile.createdAt,
+                                      updatedAt: DateTime.now(),
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                      ),
+              ),
+              const SizedBox(height: 14),
+
+              // ── 慢性病/诊断 ──
+              _SectionCard(
+                title: s.conditions,
+                icon: Icons.medical_information_outlined,
+                actionLabel: s.isEnglish ? '+ Add' : '+ 添加',
+                onAction: () => _addSimpleItem(
+                  context: context,
+                  ref: ref,
+                  profile: profile,
+                  title: s.conditions,
+                  hint: s.isEnglish ? 'e.g. Hypertension' : '例如：高血压、糖尿病',
+                  onSave: (val) => HealthProfile(
+                    id: profile.id,
+                    name: profile.name,
+                    avatarPath: profile.avatarPath,
+                    birthDate: profile.birthDate,
+                    bloodType: profile.bloodType,
+                    allergies: profile.allergies,
+                    conditions: [
+                      ...profile.conditions,
+                      ChronicCondition(name: val),
+                    ],
+                    currentMedications: profile.currentMedications,
+                    implants: profile.implants,
+                    emergencyContacts: profile.emergencyContacts,
+                    createdAt: profile.createdAt,
+                    updatedAt: DateTime.now(),
+                  ),
+                ),
+                child: profile.conditions.isEmpty
+                    ? _EmptyLine(s.isEnglish ? 'None recorded' : '暂无记录')
+                    : Column(
+                        children: profile.conditions
+                            .map((c) => ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text(c.name,
+                                      style: const TextStyle(fontSize: 17)),
+                                  subtitle: (c.diagnosedYear != null ||
+                                          c.notes != null)
+                                      ? Text(
+                                          [c.diagnosedYear, c.notes]
+                                              .whereType<String>()
+                                              .where((e) => e.isNotEmpty)
+                                              .join(' · '),
+                                        )
+                                      : null,
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline,
+                                        size: 20),
+                                    onPressed: () => _saveUpdatedProfile(
+                                      ref,
+                                      HealthProfile(
+                                        id: profile.id,
+                                        name: profile.name,
+                                        avatarPath: profile.avatarPath,
+                                        birthDate: profile.birthDate,
+                                        bloodType: profile.bloodType,
+                                        allergies: profile.allergies,
+                                        conditions: profile.conditions
+                                            .where((e) => e.name != c.name)
+                                            .toList(),
+                                        currentMedications:
+                                            profile.currentMedications,
+                                        implants: profile.implants,
+                                        emergencyContacts:
+                                            profile.emergencyContacts,
+                                        createdAt: profile.createdAt,
+                                        updatedAt: DateTime.now(),
+                                      ),
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                      ),
+              ),
+              const SizedBox(height: 14),
+
+              // ── 正在用药 ──
+              _SectionCard(
+                title: s.medications,
+                icon: Icons.medication_outlined,
+                actionLabel: s.isEnglish ? '+ Add' : '+ 添加',
+                onAction: () => _addMedication(context, ref, profile, s),
+                child: profile.currentMedications.isEmpty
+                    ? _EmptyLine(s.isEnglish ? 'None recorded' : '暂无用药记录')
+                    : Column(
+                        children: profile.currentMedications
+                            .map((m) => ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text(
+                                    m.name,
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      decoration: m.isActive
+                                          ? null
+                                          : TextDecoration.lineThrough,
+                                      color: m.isActive
+                                          ? null
+                                          : Colors.grey,
+                                    ),
+                                  ),
+                                  subtitle: [m.dosage, m.frequency, m.purpose]
+                                          .whereType<String>()
+                                          .where((e) => e.isNotEmpty)
+                                          .isNotEmpty
+                                      ? Text([m.dosage, m.frequency, m.purpose]
+                                          .whereType<String>()
+                                          .where((e) => e.isNotEmpty)
+                                          .join(' · '))
+                                      : null,
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline,
+                                        size: 20),
+                                    onPressed: () => _saveUpdatedProfile(
+                                      ref,
+                                      HealthProfile(
+                                        id: profile.id,
+                                        name: profile.name,
+                                        avatarPath: profile.avatarPath,
+                                        birthDate: profile.birthDate,
+                                        bloodType: profile.bloodType,
+                                        allergies: profile.allergies,
+                                        conditions: profile.conditions,
+                                        currentMedications: profile
+                                            .currentMedications
+                                            .where((e) => e.id != m.id)
+                                            .toList(),
+                                        implants: profile.implants,
+                                        emergencyContacts:
+                                            profile.emergencyContacts,
+                                        createdAt: profile.createdAt,
+                                        updatedAt: DateTime.now(),
+                                      ),
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                      ),
+              ),
+              const SizedBox(height: 14),
+
+              // ── 体内植入物 ──
+              _SectionCard(
+                title: s.implants,
+                icon: Icons.monitor_heart_outlined,
+                actionLabel: s.isEnglish ? '+ Add' : '+ 添加',
+                onAction: () => _addSimpleItem(
+                  context: context,
+                  ref: ref,
+                  profile: profile,
+                  title: s.implants,
+                  hint: s.isEnglish
+                      ? 'e.g. Pacemaker, Coronary Stent'
+                      : '例如：心脏支架、起搏器（MRI 安全注意）',
+                  onSave: (val) => HealthProfile(
+                    id: profile.id,
+                    name: profile.name,
+                    avatarPath: profile.avatarPath,
+                    birthDate: profile.birthDate,
+                    bloodType: profile.bloodType,
+                    allergies: profile.allergies,
+                    conditions: profile.conditions,
+                    currentMedications: profile.currentMedications,
+                    implants: [
+                      ...profile.implants,
+                      MedicalImplant(
+                        id: DateTime.now().millisecondsSinceEpoch.toString(),
+                        name: val,
+                      ),
+                    ],
+                    emergencyContacts: profile.emergencyContacts,
+                    createdAt: profile.createdAt,
+                    updatedAt: DateTime.now(),
+                  ),
+                ),
+                child: profile.implants.isEmpty
+                    ? _EmptyLine(s.isEnglish ? 'None recorded' : '暂无记录')
+                    : Column(
+                        children: profile.implants
+                            .map((imp) => ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text(imp.name,
+                                      style: const TextStyle(fontSize: 17)),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline,
+                                        size: 20),
+                                    onPressed: () => _saveUpdatedProfile(
+                                      ref,
+                                      HealthProfile(
+                                        id: profile.id,
+                                        name: profile.name,
+                                        avatarPath: profile.avatarPath,
+                                        birthDate: profile.birthDate,
+                                        bloodType: profile.bloodType,
+                                        allergies: profile.allergies,
+                                        conditions: profile.conditions,
+                                        currentMedications:
+                                            profile.currentMedications,
+                                        implants: profile.implants
+                                            .where((e) => e.id != imp.id)
+                                            .toList(),
+                                        emergencyContacts:
+                                            profile.emergencyContacts,
+                                        createdAt: profile.createdAt,
+                                        updatedAt: DateTime.now(),
+                                      ),
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                      ),
+              ),
+              const SizedBox(height: 14),
+
+              // ── 紧急联系人 ──
+              _SectionCard(
+                title: s.isEnglish ? 'Emergency Contacts' : '紧急联系人',
+                icon: Icons.contact_phone_outlined,
+                actionLabel: s.isEnglish ? '+ Add' : '+ 添加',
+                onAction: () => _addEmergencyContact(context, ref, profile, s),
+                child: profile.emergencyContacts.isEmpty
+                    ? _EmptyLine(s.isEnglish ? 'None recorded' : '暂无紧急联系人')
+                    : Column(
+                        children: profile.emergencyContacts
+                            .map((c) => ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text(
+                                    '${c.name}${c.relationship?.isNotEmpty == true ? ' (${c.relationship})' : ''}',
+                                    style: const TextStyle(fontSize: 17),
+                                  ),
+                                  subtitle: Text(c.phone),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline,
+                                        size: 20),
+                                    onPressed: () => _saveUpdatedProfile(
+                                      ref,
+                                      HealthProfile(
+                                        id: profile.id,
+                                        name: profile.name,
+                                        avatarPath: profile.avatarPath,
+                                        birthDate: profile.birthDate,
+                                        bloodType: profile.bloodType,
+                                        allergies: profile.allergies,
+                                        conditions: profile.conditions,
+                                        currentMedications:
+                                            profile.currentMedications,
+                                        implants: profile.implants,
+                                        emergencyContacts: profile
+                                            .emergencyContacts
+                                            .where((e) =>
+                                                e.name != c.name ||
+                                                e.phone != c.phone)
+                                            .toList(),
+                                        createdAt: profile.createdAt,
+                                        updatedAt: DateTime.now(),
+                                      ),
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                      ),
+              ),
+              const SizedBox(height: 32),
+            ],
+          );
         },
       ),
     );
   }
 
-  void _editBasicInfo(
+  Future<void> _saveUpdatedProfile(WidgetRef ref, HealthProfile updated) async {
+    await ref.read(profileDaoProvider).updateProfile(updated);
+    invalidateProfileQueries(ref);
+  }
+
+  Future<void> _editBasicInfo(
     BuildContext context,
     WidgetRef ref,
     HealthProfile profile,
-    String? gender,
-  ) {
-    showModalBottomSheet(
+    String? currentGender,
+    AppStrings s,
+  ) async {
+    final nameCtrl = TextEditingController(text: profile.name);
+    var selectedGender = HealthProfileDao.normalizeGender(currentGender);
+    var birthDate = profile.birthDate;
+    var bloodType = profile.bloodType;
+    const bloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
+    final saved = await showDialog<bool>(
       context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => _BasicInfoSheet(
-        profile: profile,
-        ref: ref,
-        initialGender: gender,
-      ),
-    );
-  }
-}
-
-// ─────────────────── 档案主体 ───────────────────
-
-class _ProfileBody extends ConsumerWidget {
-  final HealthProfile profile;
-  final String? gender;
-  const _ProfileBody({required this.profile, this.gender});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        // 紧急医疗卡 & 用药提醒（与当前人物强关联，放在档案页最醒目位置）
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Row(
-            children: [
-              Expanded(
-                child: _QuickFeatureCard(
-                  icon: Icons.medical_services,
-                  label: '紧急医疗卡',
-                  color: const Color(0xFFD32F2F),
-                  bgColor: const Color(0xFFFFEBEE),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const EmergencyCardPage(),
-                    ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(s.basicInfo),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: s.isEnglish ? 'Name' : '姓名',
+                    border: const OutlineInputBorder(),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QuickFeatureCard(
-                  icon: Icons.alarm,
-                  label: '用药提醒',
-                  color: const Color(0xFF1A7A6E),
-                  bgColor: const Color(0xFFE0F2F1),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const ReminderPage(),
-                    ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ('男', s.isEnglish ? 'Male' : '男'),
+                    ('女', s.isEnglish ? 'Female' : '女'),
+                  ].map((opt) {
+                    return ChoiceChip(
+                      label: Text(opt.$2),
+                      selected: selectedGender == opt.$1,
+                      onSelected: (sel) => setState(
+                        () => selectedGender = sel ? opt.$1 : null,
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: birthDate ?? DateTime(1975),
+                      firstDate: DateTime(1900),
+                      lastDate: DateTime.now(),
+                    );
+                    if (picked != null && ctx.mounted) {
+                      setState(() => birthDate = picked);
+                    }
+                  },
+                  icon: const Icon(Icons.cake_outlined),
+                  label: Text(
+                    birthDate != null
+                        ? '${birthDate!.year}-${birthDate!.month.toString().padLeft(2, '0')}-${birthDate!.day.toString().padLeft(2, '0')}'
+                        : (s.isEnglish ? 'Pick Birth Date' : '选择出生日期'),
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: bloodTypes.contains(bloodType) ? bloodType : null,
+                  decoration: InputDecoration(
+                    labelText: s.isEnglish ? 'Blood Type' : '血型',
+                    border: const OutlineInputBorder(),
+                  ),
+                  items: [
+                    DropdownMenuItem(
+                      value: null,
+                      child: Text(s.isEnglish ? 'Unknown' : '未填写'),
+                    ),
+                    ...bloodTypes
+                        .map((b) => DropdownMenuItem(value: b, child: Text(b))),
+                  ],
+                  onChanged: (v) => setState(() => bloodType = v),
+                ),
+              ],
+            ),
           ),
-        ),
-        _SectionCard(
-          title: '基本信息',
-          icon: Icons.person,
-          children: [
-            _InfoRow(label: '姓名', value: profile.name),
-            _InfoRow(label: '性别', value: gender ?? '未填写'),
-            _InfoRow(
-              label: '出生年月',
-              value: profile.birthDate != null
-                  ? '${profile.birthDate!.year}年${profile.birthDate!.month}月${profile.birthDate!.day}日'
-                  : '未填写',
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.cancel),
             ),
-            _InfoRow(
-              label: '年龄',
-              value: profile.age != null ? '${profile.age}岁' : '未填写',
-            ),
-            _InfoRow(label: '血型', value: profile.bloodType ?? '未填写'),
-          ],
-        ),
-        _SectionCard(
-          title: '过敏史',
-          icon: Icons.warning_amber,
-          children: [
-            ...profile.allergies.map((a) => _ListItem(
-                  text: a,
-                  onTap: () => _editAllergy(context, ref, profile, a),
-                  onDelete: () => _deleteAllergy(context, ref, profile, a),
-                )),
-            _AddButton(
-              label: '添加过敏原',
-              onTap: () => _addAllergy(context, ref, profile),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(s.save),
             ),
           ],
         ),
-        _SectionCard(
-          title: '慢性病',
-          icon: Icons.monitor_heart,
-          children: [
-            ...profile.conditions.map((c) => _ListItem(
-                  text: '${c.name}${c.diagnosedYear != null ? '（${c.diagnosedYear}年确诊）' : ''}',
-                  subtitle: c.notes,
-                  onTap: () => _editCondition(context, ref, profile, c),
-                  onDelete: () => _deleteCondition(context, ref, profile, c),
-                )),
-            _AddButton(
-              label: '添加慢性病',
-              onTap: () => _addCondition(context, ref, profile),
-            ),
-          ],
-        ),
-        _SectionCard(
-          title: '当前用药',
-          icon: Icons.medication,
-          children: [
-            ...profile.currentMedications.where((m) => m.isActive).map((m) => _ListItem(
-                  text: m.name,
-                  subtitle: [m.dosage, m.frequency, m.purpose]
-                      .where((s) => s != null && s.isNotEmpty)
-                      .join(' · '),
-                  onTap: () => _editMedication(context, ref, profile, m),
-                  onDelete: () => _deleteMedication(context, ref, profile, m),
-                )),
-            _AddButton(
-              label: '添加药物',
-              onTap: () => _addMedication(context, ref, profile),
-            ),
-          ],
-        ),
-        _SectionCard(
-          title: '植入设备',
-          icon: Icons.settings_input_component,
-          children: [
-            ...profile.implants.map((i) => _ListItem(
-                  text: i.name,
-                  subtitle: i.notes,
-                  onTap: () => _editImplant(context, ref, profile, i),
-                  onDelete: () => _deleteImplant(context, ref, profile, i),
-                )),
-            _AddButton(
-              label: '添加植入设备',
-              onTap: () => _addImplant(context, ref, profile),
-            ),
-          ],
-        ),
-        _SectionCard(
-          title: '紧急联系人',
-          icon: Icons.phone,
-          children: [
-            ...profile.emergencyContacts.map((c) => _ListItem(
-                  text: '${c.name}${c.relationship != null ? '（${c.relationship}）' : ''}',
-                  subtitle: c.phone,
-                  onTap: () => _editContact(context, ref, profile, c),
-                )),
-            _AddButton(
-              label: '添加紧急联系人',
-              onTap: () => _addContact(context, ref, profile),
-            ),
-          ],
-        ),
-        const SizedBox(height: 32),
-      ],
-    );
-  }
-
-  Future<void> _saveProfile(BuildContext context, WidgetRef ref, HealthProfile updated) async {
-    try {
-      final dao = ref.read(profileDaoProvider);
-      await dao.updateProfile(updated);
-      ref.invalidate(currentProfileProvider);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('✅ 已保存'), duration: Duration(seconds: 2)),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('保存失败：$e'), backgroundColor: Colors.red),
-        );
-      }
-    }
-  }
-
-  void _deleteAllergy(BuildContext context, WidgetRef ref, HealthProfile profile, String allergy) {
-    final updated = _copy(profile, allergies: profile.allergies.where((a) => a != allergy).toList());
-    _saveProfile(context, ref, updated);
-  }
-
-  void _deleteCondition(BuildContext context, WidgetRef ref, HealthProfile profile, ChronicCondition cond) {
-    final updated = _copy(profile, conditions: profile.conditions.where((c) => c.name != cond.name).toList());
-    _saveProfile(context, ref, updated);
-  }
-
-  void _deleteMedication(BuildContext context, WidgetRef ref, HealthProfile profile, Medication med) {
-    final updated = _copy(profile, medications: profile.currentMedications.where((m) => m.id != med.id).toList());
-    _saveProfile(context, ref, updated);
-  }
-
-  void _deleteImplant(BuildContext context, WidgetRef ref, HealthProfile profile, MedicalImplant implant) {
-    final updated = _copy(profile, implants: profile.implants.where((i) => i.id != implant.id).toList());
-    _saveProfile(context, ref, updated);
-  }
-
-  void _addAllergy(BuildContext context, WidgetRef ref, HealthProfile profile) {
-    _showSimpleInputDialog(
-      context: context,
-      title: '添加过敏原',
-      hint: '例如：青霉素、花生、海鲜',
-      onConfirm: (text) {
-        if (text.trim().isEmpty) return;
-        _saveProfile(context, ref, _copy(profile, allergies: [...profile.allergies, text.trim()]));
-      },
-    );
-  }
-
-  void _editAllergy(BuildContext context, WidgetRef ref, HealthProfile profile, String current) {
-    _showSimpleInputDialog(
-      context: context,
-      title: '查看/编辑过敏原',
-      hint: '例如：青霉素、花生、海鲜',
-      initialValue: current,
-      confirmText: '保存',
-      onConfirm: (text) {
-        if (text.trim().isEmpty) return;
-        final updated = profile.allergies.map((a) => a == current ? text.trim() : a).toList();
-        _saveProfile(context, ref, _copy(profile, allergies: updated));
-      },
-    );
-  }
-
-  void _addCondition(BuildContext context, WidgetRef ref, HealthProfile profile) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _ConditionSheet(
-        onSave: (cond) => _saveProfile(context, ref, _copy(profile, conditions: [...profile.conditions, cond])),
       ),
     );
-  }
 
-  void _editCondition(BuildContext context, WidgetRef ref, HealthProfile profile, ChronicCondition current) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _ConditionSheet(
-        initial: current,
-        onSave: (cond) {
-          final updated = profile.conditions.map((c) => identical(c, current) || c.name == current.name ? cond : c).toList();
-          _saveProfile(context, ref, _copy(profile, conditions: updated));
-        },
-      ),
-    );
-  }
+    if (saved != true || nameCtrl.text.trim().isEmpty) return;
 
-  void _addMedication(BuildContext context, WidgetRef ref, HealthProfile profile) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _MedicationSheet(
-        onSave: (med) => _saveProfile(context, ref, _copy(profile, medications: [...profile.currentMedications, med])),
-      ),
-    );
-  }
-
-  void _editMedication(BuildContext context, WidgetRef ref, HealthProfile profile, Medication current) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _MedicationSheet(
-        initial: current,
-        onSave: (med) {
-          final updated = profile.currentMedications.map((m) => m.id == current.id ? med : m).toList();
-          _saveProfile(context, ref, _copy(profile, medications: updated));
-        },
-      ),
-    );
-  }
-
-  void _addImplant(BuildContext context, WidgetRef ref, HealthProfile profile) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _ImplantSheet(
-        onSave: (implant) => _saveProfile(context, ref, _copy(profile, implants: [...profile.implants, implant])),
-      ),
-    );
-  }
-
-  void _editImplant(BuildContext context, WidgetRef ref, HealthProfile profile, MedicalImplant current) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _ImplantSheet(
-        initial: current,
-        onSave: (implant) {
-          final updated = profile.implants.map((i) => i.id == current.id ? implant : i).toList();
-          _saveProfile(context, ref, _copy(profile, implants: updated));
-        },
-      ),
-    );
-  }
-
-  void _addContact(BuildContext context, WidgetRef ref, HealthProfile profile) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _ContactSheet(
-        onSave: (contact) => _saveProfile(context, ref,
-            _copy(profile, emergencyContacts: [...profile.emergencyContacts, contact])),
-      ),
-    );
-  }
-
-  void _editContact(BuildContext context, WidgetRef ref, HealthProfile profile, EmergencyContact current) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (_) => _ContactSheet(
-        initial: current,
-        onSave: (contact) {
-          final updated = profile.emergencyContacts.map((c) => identical(c, current) || (c.name == current.name && c.phone == current.phone) ? contact : c).toList();
-          _saveProfile(context, ref, _copy(profile, emergencyContacts: updated));
-        },
-      ),
-    );
-  }
-
-  HealthProfile _copy(
-    HealthProfile p, {
-    String? name,
-    DateTime? birthDate,
-    String? bloodType,
-    List<String>? allergies,
-    List<ChronicCondition>? conditions,
-    List<Medication>? medications,
-    List<MedicalImplant>? implants,
-    List<EmergencyContact>? emergencyContacts,
-  }) {
-    return HealthProfile(
-      id: p.id,
-      name: name ?? p.name,
-      avatarPath: p.avatarPath,
-      birthDate: birthDate ?? p.birthDate,
-      bloodType: bloodType ?? p.bloodType,
-      allergies: allergies ?? p.allergies,
-      conditions: conditions ?? p.conditions,
-      currentMedications: medications ?? p.currentMedications,
-      implants: implants ?? p.implants,
-      emergencyContacts: emergencyContacts ?? p.emergencyContacts,
-      createdAt: p.createdAt,
+    final updated = HealthProfile(
+      id: profile.id,
+      name: nameCtrl.text.trim(),
+      avatarPath: profile.avatarPath,
+      birthDate: birthDate,
+      bloodType: bloodType,
+      allergies: profile.allergies,
+      conditions: profile.conditions,
+      currentMedications: profile.currentMedications,
+      implants: profile.implants,
+      emergencyContacts: profile.emergencyContacts,
+      createdAt: profile.createdAt,
       updatedAt: DateTime.now(),
     );
+    final dao = ref.read(profileDaoProvider);
+    await dao.updateProfile(updated);
+    await dao.updateProfileGender(profile.id, selectedGender);
+    invalidateProfileQueries(ref);
   }
 
-  void _showSimpleInputDialog({
+  Future<void> _addSimpleItem({
     required BuildContext context,
+    required WidgetRef ref,
+    required HealthProfile profile,
     required String title,
     required String hint,
-    required ValueChanged<String> onConfirm,
-    String? initialValue,
-    String confirmText = '添加',
-  }) {
-    final controller = TextEditingController(text: initialValue);
-    showDialog(
+    required HealthProfile Function(String val) onSave,
+  }) async {
+    final s = ref.read(appStringsProvider);
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
         content: TextField(
-          controller: controller,
+          controller: ctrl,
           autofocus: true,
-          decoration: InputDecoration(hintText: hint),
-          style: const TextStyle(fontSize: 18),
+          decoration: InputDecoration(
+            hintText: hint,
+            border: const OutlineInputBorder(),
+          ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
           ElevatedButton(
-            onPressed: () {
-              onConfirm(controller.text);
-              Navigator.pop(ctx);
-            },
-            child: Text(confirmText),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.save),
           ),
         ],
       ),
     );
+    final val = ctrl.text.trim();
+    if (ok == true && val.isNotEmpty) {
+      await _saveUpdatedProfile(ref, onSave(val));
+    }
   }
-}
 
-class _QuickFeatureCard extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  final Color bgColor;
-  final VoidCallback onTap;
+  Future<void> _addMedication(
+    BuildContext context,
+    WidgetRef ref,
+    HealthProfile profile,
+    AppStrings s,
+  ) async {
+    final nameCtrl = TextEditingController();
+    final doseCtrl = TextEditingController();
+    final freqCtrl = TextEditingController();
 
-  const _QuickFeatureCard({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.bgColor,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: bgColor,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: color.withValues(alpha: 0.25)),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.medications),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, color: color, size: 26),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: s.isEnglish ? 'Medication Name' : '药品名称',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: doseCtrl,
+                decoration: InputDecoration(
+                  labelText: s.isEnglish ? 'Dosage (e.g. 5mg)' : '剂量（如 5mg）',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: freqCtrl,
+                decoration: InputDecoration(
+                  labelText:
+                      s.isEnglish ? 'Frequency (e.g. QD)' : '频次（如 每日一次）',
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ],
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.save),
+          ),
+        ],
       ),
     );
-  }
-}
 
-// ─────────────────── 基本信息编辑弹窗 ───────────────────
+    final name = nameCtrl.text.trim();
+    if (ok != true || name.isEmpty) return;
 
-class _BasicInfoSheet extends StatefulWidget {
-  final HealthProfile profile;
-  final WidgetRef ref;
-  final String? initialGender;
-  const _BasicInfoSheet({
-    required this.profile,
-    required this.ref,
-    this.initialGender,
-  });
-
-  @override
-  State<_BasicInfoSheet> createState() => _BasicInfoSheetState();
-}
-
-class _BasicInfoSheetState extends State<_BasicInfoSheet> {
-  late final TextEditingController _nameCtrl;
-  String? _gender;
-  DateTime? _birthDate;
-  String? _bloodType;
-  bool _isScanning = false;
-  static const _bloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.profile.name);
-    _gender = widget.initialGender;
-    _birthDate = widget.profile.birthDate;
-    _bloodType = widget.profile.bloodType;
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 24, right: 24, top: 24,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text('编辑基本信息',
-                      style: Theme.of(context).textTheme.titleLarge),
-                ),
-                TextButton.icon(
-                  onPressed: _isScanning ? null : _scanIdCard,
-                  icon: _isScanning
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.badge_outlined),
-                  label: Text(
-                    _isScanning ? '识别中…' : '拍证件填写',
-                    style: const TextStyle(fontSize: 16),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(labelText: '姓名', border: OutlineInputBorder()),
-              style: const TextStyle(fontSize: 18),
-            ),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 10,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                const Text('性别：', style: TextStyle(fontSize: 16)),
-                ...['男', '女'].map(
-                  (g) => ChoiceChip(
-                    label: Text(g, style: const TextStyle(fontSize: 16)),
-                    selected: _gender == g,
-                    onSelected: (selected) => setState(
-                      () => _gender = selected ? g : null,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              onPressed: _pickBirthDate,
-              icon: const Icon(Icons.calendar_today),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(_birthDate != null
-                    ? '出生日期：${_birthDate!.year}年${_birthDate!.month}月${_birthDate!.day}日'
-                    : '选择出生日期'),
-              ),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 52),
-                textStyle: const TextStyle(fontSize: 16),
-              ),
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              value: _bloodType,
-              decoration: const InputDecoration(labelText: '血型', border: OutlineInputBorder()),
-              style: const TextStyle(fontSize: 18, color: Colors.black87),
-              items: _bloodTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-              onChanged: (v) => setState(() => _bloodType = v),
-              hint: const Text('请选择'),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('取消', style: TextStyle(fontSize: 18)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _save,
-                    child: const Text('保存', style: TextStyle(fontSize: 18)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _scanIdCard() async {
-    setState(() => _isScanning = true);
-    final parsed = await scanIdCardWithUi(context);
-    if (!mounted) return;
-    setState(() {
-      _isScanning = false;
-      if (parsed != null) {
-        if (parsed.name != null) _nameCtrl.text = parsed.name!;
-        if (parsed.gender != null) _gender = parsed.gender;
-        if (parsed.birthDate != null) _birthDate = parsed.birthDate;
-      }
-    });
-    if (parsed != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('✅ 已识别证件信息，请核对后点击保存')),
-      );
-    }
-  }
-
-  Future<void> _pickBirthDate() async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _birthDate ?? DateTime(1960),
-      firstDate: DateTime(1900),
-      lastDate: DateTime.now(),
-      helpText: '选择出生日期',
-    );
-    if (picked != null) setState(() => _birthDate = picked);
-  }
-
-  Future<void> _save() async {
-    final name = _nameCtrl.text.trim();
-    if (name.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('姓名不能为空')));
-      return;
-    }
     final updated = HealthProfile(
-      id: widget.profile.id,
-      name: name,
-      avatarPath: widget.profile.avatarPath,
-      birthDate: _birthDate,
-      bloodType: _bloodType,
-      allergies: widget.profile.allergies,
-      conditions: widget.profile.conditions,
-      currentMedications: widget.profile.currentMedications,
-      implants: widget.profile.implants,
-      emergencyContacts: widget.profile.emergencyContacts,
-      createdAt: widget.profile.createdAt,
+      id: profile.id,
+      name: profile.name,
+      avatarPath: profile.avatarPath,
+      birthDate: profile.birthDate,
+      bloodType: profile.bloodType,
+      allergies: profile.allergies,
+      conditions: profile.conditions,
+      currentMedications: [
+        ...profile.currentMedications,
+        Medication.create(
+          name: name,
+          dosage: doseCtrl.text.trim().isNotEmpty ? doseCtrl.text.trim() : null,
+          frequency:
+              freqCtrl.text.trim().isNotEmpty ? freqCtrl.text.trim() : null,
+        ),
+      ],
+      implants: profile.implants,
+      emergencyContacts: profile.emergencyContacts,
+      createdAt: profile.createdAt,
       updatedAt: DateTime.now(),
     );
-    final dao = widget.ref.read(profileDaoProvider);
-    await dao.updateProfile(updated);
-    await dao.updateProfileGender(widget.profile.id, _gender);
-    invalidateProfileQueries(widget.ref);
-    if (mounted) Navigator.pop(context);
-  }
-}
-
-// ─────────────────── 表单弹窗 ───────────────────
-
-class _ConditionSheet extends StatefulWidget {
-  final ChronicCondition? initial;
-  final ValueChanged<ChronicCondition> onSave;
-  const _ConditionSheet({this.initial, required this.onSave});
-
-  @override
-  State<_ConditionSheet> createState() => _ConditionSheetState();
-}
-
-class _ConditionSheetState extends State<_ConditionSheet> {
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _yearCtrl;
-  late final TextEditingController _notesCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.initial?.name);
-    _yearCtrl = TextEditingController(text: widget.initial?.diagnosedYear);
-    _notesCtrl = TextEditingController(text: widget.initial?.notes);
+    await _saveUpdatedProfile(ref, updated);
   }
 
-  @override
-  void dispose() {
-    _nameCtrl.dispose(); _yearCtrl.dispose(); _notesCtrl.dispose();
-    super.dispose();
-  }
+  Future<void> _addEmergencyContact(
+    BuildContext context,
+    WidgetRef ref,
+    HealthProfile profile,
+    AppStrings s,
+  ) async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final relCtrl = TextEditingController();
 
-  @override
-  Widget build(BuildContext context) {
-    return _SheetScaffold(
-      title: widget.initial == null ? '添加慢性病' : '慢性病详情 / 编辑',
-      onSave: _save,
-      child: Column(children: [
-        _FieldInput(controller: _nameCtrl, label: '病名 *', hint: '例如：高血压'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _yearCtrl, label: '确诊年份', hint: '例如：2018', keyboardType: TextInputType.number),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _notesCtrl, label: '备注', hint: '可选'),
-        if (widget.initial != null)
-          _RelatedRecordsSection(keyword: widget.initial!.name),
-      ]),
-    );
-  }
-
-  void _save() {
-    if (_nameCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请填写病名')));
-      return;
-    }
-    widget.onSave(ChronicCondition(
-      name: _nameCtrl.text.trim(),
-      diagnosedYear: _yearCtrl.text.trim().isEmpty ? null : _yearCtrl.text.trim(),
-      notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-    ));
-    Navigator.pop(context);
-  }
-}
-
-class _MedicationSheet extends StatefulWidget {
-  final Medication? initial;
-  final ValueChanged<Medication> onSave;
-  const _MedicationSheet({this.initial, required this.onSave});
-
-  @override
-  State<_MedicationSheet> createState() => _MedicationSheetState();
-}
-
-class _MedicationSheetState extends State<_MedicationSheet> {
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _dosageCtrl;
-  late final TextEditingController _freqCtrl;
-  late final TextEditingController _purposeCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.initial?.name);
-    _dosageCtrl = TextEditingController(text: widget.initial?.dosage);
-    _freqCtrl = TextEditingController(text: widget.initial?.frequency);
-    _purposeCtrl = TextEditingController(text: widget.initial?.purpose);
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose(); _dosageCtrl.dispose();
-    _freqCtrl.dispose(); _purposeCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _SheetScaffold(
-      title: widget.initial == null ? '添加药物' : '用药详情 / 编辑',
-      onSave: _save,
-      child: Column(children: [
-        _FieldInput(controller: _nameCtrl, label: '药品名 *', hint: '例如：二甲双胍'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _dosageCtrl, label: '剂量', hint: '例如：500mg'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _freqCtrl, label: '频次', hint: '例如：每日两次'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _purposeCtrl, label: '用途', hint: '例如：控制血糖'),
-        if (widget.initial != null)
-          _RelatedRecordsSection(keyword: widget.initial!.name),
-      ]),
-    );
-  }
-
-  void _save() {
-    if (_nameCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请填写药品名')));
-      return;
-    }
-    final med = widget.initial == null
-        ? Medication.create(
-            name: _nameCtrl.text.trim(),
-            dosage: _dosageCtrl.text.trim().isEmpty ? null : _dosageCtrl.text.trim(),
-            frequency: _freqCtrl.text.trim().isEmpty ? null : _freqCtrl.text.trim(),
-            purpose: _purposeCtrl.text.trim().isEmpty ? null : _purposeCtrl.text.trim(),
-          )
-        : Medication(
-            id: widget.initial!.id,
-            name: _nameCtrl.text.trim(),
-            dosage: _dosageCtrl.text.trim().isEmpty ? null : _dosageCtrl.text.trim(),
-            frequency: _freqCtrl.text.trim().isEmpty ? null : _freqCtrl.text.trim(),
-            purpose: _purposeCtrl.text.trim().isEmpty ? null : _purposeCtrl.text.trim(),
-            isActive: widget.initial!.isActive,
-            startDate: widget.initial!.startDate,
-          );
-    widget.onSave(med);
-    Navigator.pop(context);
-  }
-}
-
-class _ImplantSheet extends StatefulWidget {
-  final MedicalImplant? initial;
-  final ValueChanged<MedicalImplant> onSave;
-  const _ImplantSheet({this.initial, required this.onSave});
-
-  @override
-  State<_ImplantSheet> createState() => _ImplantSheetState();
-}
-
-class _ImplantSheetState extends State<_ImplantSheet> {
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _brandCtrl;
-  late final TextEditingController _notesCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.initial?.name);
-    _brandCtrl = TextEditingController(text: widget.initial?.brand);
-    _notesCtrl = TextEditingController(text: widget.initial?.notes);
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose(); _brandCtrl.dispose(); _notesCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _SheetScaffold(
-      title: widget.initial == null ? '添加植入设备' : '植入设备详情 / 编辑',
-      onSave: _save,
-      child: Column(children: [
-        _FieldInput(controller: _nameCtrl, label: '设备名 *', hint: '例如：心脏起搏器'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _brandCtrl, label: '品牌', hint: '可选'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _notesCtrl, label: '备注', hint: '例如：非MRI兼容'),
-      ]),
-    );
-  }
-
-  void _save() {
-    if (_nameCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请填写设备名')));
-      return;
-    }
-    widget.onSave(MedicalImplant(
-      id: widget.initial?.id ?? 'implant-${DateTime.now().millisecondsSinceEpoch}',
-      name: _nameCtrl.text.trim(),
-      brand: _brandCtrl.text.trim().isEmpty ? null : _brandCtrl.text.trim(),
-      implantDate: widget.initial?.implantDate,
-      notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-    ));
-    Navigator.pop(context);
-  }
-}
-
-class _ContactSheet extends StatefulWidget {
-  final EmergencyContact? initial;
-  final ValueChanged<EmergencyContact> onSave;
-  const _ContactSheet({this.initial, required this.onSave});
-
-  @override
-  State<_ContactSheet> createState() => _ContactSheetState();
-}
-
-class _ContactSheetState extends State<_ContactSheet> {
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _phoneCtrl;
-  late final TextEditingController _relCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameCtrl = TextEditingController(text: widget.initial?.name);
-    _phoneCtrl = TextEditingController(text: widget.initial?.phone);
-    _relCtrl = TextEditingController(text: widget.initial?.relationship);
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose(); _phoneCtrl.dispose(); _relCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _SheetScaffold(
-      title: widget.initial == null ? '添加紧急联系人' : '紧急联系人详情 / 编辑',
-      onSave: _save,
-      child: Column(children: [
-        _FieldInput(controller: _nameCtrl, label: '姓名 *', hint: '例如：王小明'),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _phoneCtrl, label: '手机号 *', hint: '138XXXXXXXX', keyboardType: TextInputType.phone),
-        const SizedBox(height: 12),
-        _FieldInput(controller: _relCtrl, label: '关系', hint: '例如：女儿'),
-      ]),
-    );
-  }
-
-  void _save() {
-    if (_nameCtrl.text.trim().isEmpty || _phoneCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请填写姓名和手机号')));
-      return;
-    }
-    widget.onSave(EmergencyContact(
-      name: _nameCtrl.text.trim(),
-      phone: _phoneCtrl.text.trim(),
-      relationship: _relCtrl.text.trim().isEmpty ? null : _relCtrl.text.trim(),
-    ));
-    Navigator.pop(context);
-  }
-}
-
-// ─────────────────── 通用底部弹窗脚手架 ───────────────────
-
-class _SheetScaffold extends StatelessWidget {
-  final String title;
-  final VoidCallback onSave;
-  final Widget child;
-
-  const _SheetScaffold({required this.title, required this.onSave, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 24, right: 24, top: 24,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 20),
-          child,
-          const SizedBox(height: 24),
-          Row(
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.isEnglish ? 'Emergency Contact' : '紧急联系人'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('取消', style: TextStyle(fontSize: 18)),
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: s.isEnglish ? 'Name' : '姓名',
+                  border: const OutlineInputBorder(),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: onSave,
-                  child: const Text('保存', style: TextStyle(fontSize: 18)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(
+                  labelText: s.isEnglish ? 'Phone' : '联系电话',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: relCtrl,
+                decoration: InputDecoration(
+                  labelText: s.isEnglish ? 'Relationship' : '关系（如 配偶/子女）',
+                  border: const OutlineInputBorder(),
                 ),
               ),
             ],
           ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.save),
+          ),
         ],
       ),
     );
-  }
-}
 
-class _FieldInput extends StatelessWidget {
-  final TextEditingController controller;
-  final String label;
-  final String hint;
-  final TextInputType keyboardType;
+    if (ok != true ||
+        nameCtrl.text.trim().isEmpty ||
+        phoneCtrl.text.trim().isEmpty) {
+      return;
+    }
 
-  const _FieldInput({
-    required this.controller,
-    required this.label,
-    required this.hint,
-    this.keyboardType = TextInputType.text,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      keyboardType: keyboardType,
-      style: const TextStyle(fontSize: 18),
-      decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder()),
-    );
-  }
-}
-
-// ─────────────────── 关联病历记录 ───────────────────
-
-class _RelatedRecordsSection extends ConsumerWidget {
-  final String keyword;
-  const _RelatedRecordsSection({required this.keyword});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final key = keyword.trim();
-    if (key.isEmpty) return const SizedBox.shrink();
-    final records = (ref.watch(timelineProvider).valueOrNull ?? [])
-        .where((r) => r.content.contains(key))
-        .take(5)
-        .toList();
-
-    if (records.isEmpty) return const SizedBox.shrink();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 16),
-        const Divider(),
-        const SizedBox(height: 6),
-        Text(
-          '关联病历记录（${records.length}）',
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Color(0xFF1A7A6E)),
+    final updated = HealthProfile(
+      id: profile.id,
+      name: profile.name,
+      avatarPath: profile.avatarPath,
+      birthDate: profile.birthDate,
+      bloodType: profile.bloodType,
+      allergies: profile.allergies,
+      conditions: profile.conditions,
+      currentMedications: profile.currentMedications,
+      implants: profile.implants,
+      emergencyContacts: [
+        ...profile.emergencyContacts,
+        EmergencyContact(
+          name: nameCtrl.text.trim(),
+          phone: phoneCtrl.text.trim(),
+          relationship:
+              relCtrl.text.trim().isNotEmpty ? relCtrl.text.trim() : null,
         ),
-        const SizedBox(height: 6),
-        ...records.map((r) => ListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              leading: const Icon(Icons.description_outlined, color: Color(0xFF1A7A6E)),
-              title: Text(
-                MedicalTextExtractor.buildTimelineTitle(r),
-                style: const TextStyle(fontSize: 15),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${r.eventTime.year}-${r.eventTime.month.toString().padLeft(2, '0')}-${r.eventTime.day.toString().padLeft(2, '0')}',
-                style: const TextStyle(fontSize: 13),
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => RecordDetailPage(record: r)),
-                );
-              },
-            )),
       ],
+      createdAt: profile.createdAt,
+      updatedAt: DateTime.now(),
     );
+    await _saveUpdatedProfile(ref, updated);
   }
 }
-
-// ─────────────────── 展示组件 ───────────────────
 
 class _SectionCard extends StatelessWidget {
   final String title;
   final IconData icon;
-  final List<Widget> children;
+  final Color? accentColor;
+  final String actionLabel;
+  final VoidCallback onAction;
+  final Widget child;
 
-  const _SectionCard({required this.title, required this.icon, required this.children});
+  const _SectionCard({
+    required this.title,
+    required this.icon,
+    this.accentColor,
+    required this.actionLabel,
+    required this.onAction,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final color = accentColor ?? const Color(0xFF1A7A6E);
     return Card(
-      margin: const EdgeInsets.only(bottom: 16),
+      elevation: 0.5,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: Colors.grey.shade200),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(children: [
-              Icon(icon, color: const Color(0xFF1A7A6E)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(title, style: Theme.of(context).textTheme.titleSmall),
-              ),
-            ]),
-            const Divider(height: 24),
-            ...children,
+            Row(
+              children: [
+                Icon(icon, color: color, size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: onAction,
+                  child: Text(actionLabel, style: const TextStyle(fontSize: 15)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            child,
           ],
         ),
       ),
@@ -1181,20 +858,20 @@ class _InfoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodyLarge),
-          const SizedBox(width: 12),
+          SizedBox(
+            width: 110,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 15, color: Colors.grey),
+            ),
+          ),
           Expanded(
             child: Text(
               value,
-              textAlign: TextAlign.end,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyLarge
-                  ?.copyWith(color: const Color(0xFF888888)),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
             ),
           ),
         ],
@@ -1203,50 +880,386 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
-class _ListItem extends StatelessWidget {
+class _EmptyLine extends StatelessWidget {
   final String text;
-  final String? subtitle;
-  final VoidCallback? onTap;
-  final VoidCallback? onDelete;
-
-  const _ListItem({required this.text, this.subtitle, this.onTap, this.onDelete});
+  const _EmptyLine(this.text);
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      onTap: onTap,
-      title: Text(text, style: const TextStyle(fontSize: 17)),
-      subtitle: subtitle != null && subtitle!.isNotEmpty
-          ? Text(subtitle!, style: const TextStyle(fontSize: 14, color: Colors.grey))
-          : null,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (onTap != null)
-            const Icon(Icons.chevron_right, color: Colors.grey),
-          if (onDelete != null)
-            IconButton(
-              icon: const Icon(Icons.delete_outline, color: Colors.red),
-              onPressed: onDelete,
-            ),
-        ],
-      ),
+    return Text(
+      text,
+      style: const TextStyle(fontSize: 15, color: Colors.grey),
     );
   }
 }
 
-class _AddButton extends StatelessWidget {
-  final String label;
-  final VoidCallback onTap;
-  const _AddButton({required this.label, required this.onTap});
+enum _ArchiveImportMode { merge, createNew }
+
+class _ArchiveImportDecision {
+  final _ArchiveImportMode mode;
+  final ProfileConflictStrategy strategy;
+  const _ArchiveImportDecision(this.mode, this.strategy);
+}
+
+class ArchiveSharePage extends ConsumerStatefulWidget {
+  const ArchiveSharePage({super.key});
+
+  @override
+  ConsumerState<ArchiveSharePage> createState() => _ArchiveSharePageState();
+}
+
+class _ArchiveSharePageState extends ConsumerState<ArchiveSharePage> {
+  bool _includePhotos = true;
+  bool _isExporting = false;
+  bool _isImporting = false;
+
+  Future<void> _exportArchive(
+    HealthProfile profile,
+    String? gender,
+    AppStrings s,
+  ) async {
+    if (_isExporting || _isImporting) return;
+    setState(() => _isExporting = true);
+    try {
+      final file = await FamilyShareService.exportProfileToFile(
+        profile: profile,
+        recordDao: ref.read(recordDaoProvider),
+        gender: gender,
+        includePhotos: _includePhotos,
+        isEnglish: s.isEnglish,
+      );
+      if (!mounted) return;
+      await ExternalShareService.shareFiles(
+        filePaths: [file.path],
+        subject: s.isEnglish
+            ? '${profile.name} Health Archive'
+            : '${profile.name}的健康档案',
+        text: s.isEnglish
+            ? 'HealthMate archive bundle for ${profile.name} (no API keys included).'
+            : '健康助手档案分享包（${profile.name}），不含 API Key。',
+        chooserTitle: s.shareArchive,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${s.shareFailed}: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
+    }
+  }
+
+  Future<void> _importArchive(AppStrings s) async {
+    if (_isExporting || _isImporting) return;
+    setState(() => _isImporting = true);
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+
+      final file = picked.files.single;
+      final bytes = file.bytes ??
+          (file.path != null ? await File(file.path!).readAsBytes() : null);
+      if (bytes == null || bytes.isEmpty) {
+        throw FormatException(
+          s.isEnglish ? 'Unable to read selected file' : '无法读取所选文件内容',
+        );
+      }
+
+      final bundle = await FamilyShareService.parseBundleInIsolate(bytes);
+      if (!mounted) return;
+
+      final existingProfiles =
+          await ref.read(profileDaoProvider).getAllProfiles();
+      if (!mounted) return;
+
+      final sameNameTarget =
+          existingProfiles.cast<HealthProfile?>().firstWhere(
+                (p) => p?.name.trim() == bundle.profile.name.trim(),
+                orElse: () => null,
+              );
+
+      ProfileDiffSummary? diffSummary;
+      if (sameNameTarget != null) {
+        final localGender = await ref
+            .read(profileDaoProvider)
+            .getProfileGender(sameNameTarget.id);
+        final existingRecords =
+            await ref.read(recordDaoProvider).exportAll(sameNameTarget.id);
+        if (!mounted) return;
+        diffSummary = FamilyShareService.analyzeMergeDiff(
+          local: sameNameTarget,
+          localGender: localGender,
+          existingRecords: existingRecords,
+          bundle: bundle,
+          isEnglish: s.isEnglish,
+        );
+      }
+
+      final decision = await _showImportConfirmDialog(
+        bundle,
+        sameNameTarget,
+        diffSummary,
+        s,
+      );
+      if (decision == null || !mounted) return;
+
+      final result = await FamilyShareService.importBundleToDatabase(
+        bundle: bundle,
+        profileDao: ref.read(profileDaoProvider),
+        recordDao: ref.read(recordDaoProvider),
+        mergeTarget:
+            decision.mode == _ArchiveImportMode.merge ? sameNameTarget : null,
+        conflictStrategy: decision.strategy,
+        customNewName: (decision.mode == _ArchiveImportMode.createNew &&
+                sameNameTarget != null)
+            ? (s.isEnglish
+                ? '${bundle.profile.name} (Imported)'
+                : '${bundle.profile.name}（导入）')
+            : null,
+      );
+
+      invalidateProfileQueries(ref);
+      await switchActiveProfile(ref, result.profileId);
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.isEnglish
+                ? 'Imported "${result.profileName}" (${result.importedRecords} records)'
+                : '已导入「${result.profileName}」，新增 ${result.importedRecords} 条记录'),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${s.importFailed}: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isImporting = false);
+    }
+  }
+
+  Future<_ArchiveImportDecision?> _showImportConfirmDialog(
+    SharedProfileBundle bundle,
+    HealthProfile? sameNameTarget,
+    ProfileDiffSummary? diff,
+    AppStrings s,
+  ) async {
+    var mode = sameNameTarget != null
+        ? _ArchiveImportMode.merge
+        : _ArchiveImportMode.createNew;
+    var strategy = ProfileConflictStrategy.keepLocal;
+
+    return showDialog<_ArchiveImportDecision>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text(s.confirmImportArchive),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${s.archiveNameLabel}: ${bundle.profile.name}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  s.isEnglish
+                      ? 'Records: ${bundle.records.length} · Photos: ${bundle.photoCount}'
+                      : '包含记录：${bundle.records.length} 条 · 照片：${bundle.photoCount} 张',
+                ),
+                if (sameNameTarget != null && diff != null) ...[
+                  const Divider(height: 20),
+                  Text(
+                    s.isEnglish
+                        ? 'Same-name profile exists locally (${diff.newRecordsCount} new records).'
+                        : '本机已存在同名档案（预计新增 ${diff.newRecordsCount} 条，去重 ${diff.duplicateRecordsCount} 条）。',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  RadioListTile<_ArchiveImportMode>(
+                    contentPadding: EdgeInsets.zero,
+                    value: _ArchiveImportMode.merge,
+                    groupValue: mode,
+                    title: Text(s.isEnglish ? 'Merge into existing' : '合并到现有档案'),
+                    onChanged: (v) => setState(() => mode = v!),
+                  ),
+                  RadioListTile<_ArchiveImportMode>(
+                    contentPadding: EdgeInsets.zero,
+                    value: _ArchiveImportMode.createNew,
+                    groupValue: mode,
+                    title:
+                        Text(s.isEnglish ? 'Import as new profile' : '另存为新档案'),
+                    onChanged: (v) => setState(() => mode = v!),
+                  ),
+                  if (mode == _ArchiveImportMode.merge && diff.hasConflicts) ...[
+                    const SizedBox(height: 6),
+                    SegmentedButton<ProfileConflictStrategy>(
+                      segments: [
+                        ButtonSegment(
+                          value: ProfileConflictStrategy.keepLocal,
+                          label: Text(s.isEnglish ? 'Keep local' : '保留本机'),
+                        ),
+                        ButtonSegment(
+                          value: ProfileConflictStrategy.overwriteWithIncoming,
+                          label: Text(s.isEnglish ? 'Use incoming' : '以导入为准'),
+                        ),
+                      ],
+                      selected: {strategy},
+                      onSelectionChanged: (sel) =>
+                          setState(() => strategy = sel.first),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.cancel),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(
+                ctx,
+                _ArchiveImportDecision(mode, strategy),
+              ),
+              child: Text(s.confirmImport),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return TextButton.icon(
-      onPressed: onTap,
-      icon: const Icon(Icons.add_circle_outline),
-      label: Text(label, style: const TextStyle(fontSize: 17)),
+    final s = ref.watch(appStringsProvider);
+    final profile = ref.watch(currentProfileProvider).valueOrNull;
+    final gender = ref.watch(currentProfileGenderProvider).valueOrNull;
+
+    return Scaffold(
+      appBar: AppBar(title: Text(s.shareArchive)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (profile != null) ...[
+            Card(
+              elevation: 0.5,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: Colors.grey.shade200),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.isEnglish ? 'Export & Share Archive' : '打包分享当前档案',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      s.isEnglish
+                          ? '${profile.name} · Conditions: ${profile.conditions.length} · Meds: ${profile.currentMedications.where((m) => m.isActive).length} · Allergies: ${profile.allergies.length}'
+                          : '${profile.name} · 慢性病 ${profile.conditions.length} 项 · 当前用药 ${profile.currentMedications.where((m) => m.isActive).length} 项 · 过敏史 ${profile.allergies.length} 项',
+                      style: const TextStyle(fontSize: 15, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        s.isEnglish ? 'Include original photos' : '同时打包病历/报告原图',
+                      ),
+                      subtitle: Text(
+                        s.isEnglish
+                            ? 'Compressed JPEG images; API keys are never exported'
+                            : '仅包含健康档案与压缩原图，绝不包含任何 API Key',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      value: _includePhotos,
+                      onChanged: (v) => setState(() => _includePhotos = v),
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton.icon(
+                      onPressed: _isExporting
+                          ? null
+                          : () => _exportArchive(profile, gender, s),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1A7A6E),
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(double.infinity, 52),
+                      ),
+                      icon: _isExporting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.ios_share),
+                      label: Text(
+                        _isExporting
+                            ? (s.isEnglish ? 'Exporting...' : '正在打包分享文件...')
+                            : (s.isEnglish ? 'Export & Share Archive' : '打包并分享档案'),
+                        style: const TextStyle(fontSize: 17),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+          OutlinedButton.icon(
+            onPressed: _isImporting ? null : () => _importArchive(s),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 54),
+            ),
+            icon: _isImporting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.file_download_outlined, size: 26),
+            label: Text(
+              _isImporting
+                  ? (s.isEnglish ? 'Reading archive...' : '正在读取档案...')
+                  : (s.isEnglish ? 'Import Received Archive' : '导入收到的档案'),
+              style: const TextStyle(fontSize: 17),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            s.isEnglish
+                ? 'To share AI API quota separately, go to Settings -> AI Engine -> Export Shared AI Token.'
+                : '提示：病历包不含任何 API Key。如需共用内置 AI，请前往“设置 -> AI 引擎”单独生成 HMAI1 口令。',
+            style: const TextStyle(fontSize: 14, color: Colors.grey, height: 1.5),
+          ),
+        ],
+      ),
     );
   }
 }
