@@ -49,5 +49,31 @@ void main() {
       expect(decoded!.width, equals(1600));
       expect(decoded.height, equals(800));
     });
+
+    test('draws high-contrast corner index badge without breaking dimensions', () {
+      final imgSrc = img.Image(width: 800, height: 600);
+      img.fill(imgSrc, color: img.ColorRgb8(245, 245, 245));
+      final jpgBytes = Uint8List.fromList(img.encodeJpg(imgSrc, quality: 90));
+
+      final stamped = PrivacyScrubber.compressImageBytesSync(
+        jpgBytes,
+        indexBadge: 3,
+      );
+      expect(stamped, isNotNull);
+
+      final decoded = img.decodeImage(stamped!);
+      expect(decoded, isNotNull);
+      expect(decoded!.width, equals(800));
+      expect(decoded.height, equals(600));
+      final badgePixel = decoded.getPixel(18, 18);
+      expect(badgePixel.r.toInt(), lessThan(80));
+    });
+
+    test('fixes missing multiplication sign before 10^9/L and 10^12/L units', () {
+      const raw = '白细胞计数5.1910^9/L；红细胞计数4.5210^12/L';
+      final cleaned = PrivacyScrubber.stripIrrelevantReportFields(raw);
+      expect(cleaned, contains('5.19×10^9/L'));
+      expect(cleaned, contains('4.52×10^12/L'));
+    });
   });
 }

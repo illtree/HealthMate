@@ -86,6 +86,68 @@ class MedicalTextExtractor {
     'COPD',
   ];
 
+  static final RegExp _allergyCueRegex = RegExp(
+    r'(?:过敏|致敏|变态反应|不耐受|allerg)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _allergyNegationRegex = RegExp(
+    r'(?:无过敏|不过敏|未见过敏|未发现过敏|无药物过敏|否认过敏|否认药物过敏|not\s+allergic|no\s+allergy|no\s+known\s+allerg)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _sectionSwitchRegex = RegExp(
+    r'^(?:诊断|临床诊断|初步诊断|目前诊断|慢性病|慢病|用药|处方|治疗|医嘱|口服|服用|建议|检查|检验|结论|主诉|现病史|家族史|medications?|conditions?|diagnosis|rx)\s*[:：]?',
+    caseSensitive: false,
+  );
+
+  static const List<String> _commonSuffixlessMeds = [
+    '阿司匹林',
+    '氯吡格雷',
+    '替格瑞洛',
+    '华法林',
+    '利伐沙班',
+    '达比加群',
+    '阿托伐他汀',
+    '瑞舒伐他汀',
+    '辛伐他汀',
+    '普伐他汀',
+    '匹伐他汀',
+    '依折麦布',
+    '非诺贝特',
+    '二甲双胍',
+    '格列美脲',
+    '格列齐特',
+    '达格列净',
+    '恩格列净',
+    '西格列汀',
+    '阿卡波糖',
+    '胰岛素',
+    '氨氯地平',
+    '硝苯地平',
+    '非洛地平',
+    '缬沙坦',
+    '厄贝沙坦',
+    '氯沙坦',
+    '替米沙坦',
+    '贝那普利',
+    '依那普利',
+    '美托洛尔',
+    '比索洛尔',
+    '呋塞米',
+    '螺内酯',
+    '氢氯噻嗪',
+    '非那雄胺',
+    '坦索罗辛',
+    '左甲状腺素',
+    '奥美拉唑',
+    '雷贝拉唑',
+    '泮托拉唑',
+    '别嘌醇',
+    '非布司他',
+    '苯溴马隆',
+  ];
+
   static final RegExp _negationLeadRegex = RegExp(
     r'(?:无|否认|未见|未发现|不伴|排除|没有|no\s+history\s+of|denies|negative\s+for)\s*$',
     caseSensitive: false,
@@ -115,7 +177,7 @@ class MedicalTextExtractor {
   );
 
   static final RegExp _zhMedLeadStripRegex = RegExp(
-    r'^(?:处方|用药|医嘱|口服|服用|建议|给予|配合|加用|改用|使用|及|和|与|、|：|:|\d+\.)+',
+    r'^(?:处方|用药|医嘱|长期|规律|坚持|继续|按时|每日|每天|每晚|每早|每次|饭前|餐前|饭后|餐后|睡前|早晚|口服|服用|静滴|静推|肌注|外用|含服|冲服|嚼服|目前|同时|联合|建议|给予|予以|配合|加用|改用|使用|、|：|:|\s+|\d+\.)+',
   );
 
   static final RegExp _enMedRegex = RegExp(
@@ -155,7 +217,7 @@ class MedicalTextExtractor {
     'glucose',
   };
 
-  /// 提取中英文临床文本中的过敏原、确诊慢病与用药，严格屏蔽否定史、家族史与待排病名
+  /// 提取中英文临床文本中的过敏原、确诊慢病与用药，严格屏蔽否定史、家族史、待排病名与非过敏上下文中的药名
   static ExtractedMedicalInfo extractMedicalInfo(
     String rawText, {
     RecordType? recordType,
@@ -177,21 +239,40 @@ class MedicalTextExtractor {
       final isFamilyLine = _familyPrefixRegex.hasMatch(line);
       final lineHasMedContext = isRxRecord || _medContextRegex.hasMatch(line);
       final clauses = line.split(RegExp(r'[，,。；;！!]'));
+      var inAllergyRun = false;
       for (final clause in clauses) {
         final c = clause.trim();
         if (c.isEmpty) continue;
         if (isFamilyLine && _familyPrefixRegex.hasMatch(c)) continue;
 
-        for (final a in _knownAllergens) {
-          final idx = c.indexOf(a);
-          if (idx < 0) continue;
-          final prefix = c.substring(0, idx);
-          if (_negationLeadRegex.hasMatch(prefix) ||
-              prefix.contains('无') ||
-              prefix.contains('否认')) {
-            continue;
+        final clauseHasMedContext =
+            lineHasMedContext || _medContextRegex.hasMatch(c);
+        final clauseHasAllergyCue = _allergyCueRegex.hasMatch(c);
+        if (clauseHasAllergyCue) {
+          inAllergyRun = !_allergyNegationRegex.hasMatch(c) &&
+              !_negationLeadRegex.hasMatch(c);
+        } else if (_sectionSwitchRegex.hasMatch(c) || clauseHasMedContext) {
+          inAllergyRun = false;
+        }
+
+        final allowAllergyMatch = (inAllergyRun || clauseHasAllergyCue) &&
+            !_allergyNegationRegex.hasMatch(c);
+        if (allowAllergyMatch) {
+          final lowerClause = c.toLowerCase();
+          for (final a in _knownAllergens) {
+            final idx = lowerClause.indexOf(a.toLowerCase());
+            if (idx < 0) continue;
+            final prefix = c.substring(0, idx);
+            final suffix = c.substring(idx + a.length);
+            if (_negationLeadRegex.hasMatch(prefix) ||
+                prefix.contains('无') ||
+                prefix.contains('否认') ||
+                suffix.startsWith('不过敏') ||
+                suffix.startsWith('未见过敏')) {
+              continue;
+            }
+            if (!allergies.contains(a)) allergies.add(a);
           }
-          if (!allergies.contains(a)) allergies.add(a);
         }
 
         for (final cond in _knownConditions) {
@@ -217,8 +298,6 @@ class MedicalTextExtractor {
           }
         }
 
-        final clauseHasMedContext =
-            lineHasMedContext || _medContextRegex.hasMatch(c);
         if (clauseHasMedContext && !_medNegateOrAllergyRegex.hasMatch(c)) {
           for (final m in _zhMedRegex.allMatches(c)) {
             var name = (m.group(1) ?? '').trim();
@@ -226,10 +305,32 @@ class MedicalTextExtractor {
             if (name.length < 3 || _medNegateOrAllergyRegex.hasMatch(name)) {
               continue;
             }
-            if (allergies.any((a) => name.contains(a))) continue;
+            if (allergies.any((a) => name.toLowerCase().contains(a.toLowerCase()))) {
+              continue;
+            }
             final key = name.toLowerCase();
             if (seenMed.add(key)) {
               medications.add(Medication.create(name: name));
+            }
+          }
+          for (final drug in _commonSuffixlessMeds) {
+            final idx = c.indexOf(drug);
+            if (idx < 0) continue;
+            final prefix = c.substring(0, idx);
+            if (_negationLeadRegex.hasMatch(prefix) ||
+                prefix.contains('禁用') ||
+                prefix.contains('停用')) {
+              continue;
+            }
+            final key = drug.toLowerCase();
+            if (allergies.any((a) => key.contains(a.toLowerCase()))) {
+              continue;
+            }
+            if (seenMed.any((existing) => existing.contains(key))) {
+              continue;
+            }
+            if (seenMed.add(key)) {
+              medications.add(Medication.create(name: drug));
             }
           }
           for (final m in _enMedRegex.allMatches(c)) {

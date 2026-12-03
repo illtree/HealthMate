@@ -51,6 +51,22 @@ class SkipExternalAiGuideNotifier extends StateNotifier<bool> {
 /// 记录最近一次已成功导入的剪贴板回复原文，跨页面同步隐藏重复导入横幅
 final lastImportedClipboardProvider = StateProvider<String?>((ref) => null);
 
+class PendingShareBatch {
+  final String profileId;
+  final List<String> pendingRecordIds;
+  final List<String> photoPaths;
+
+  const PendingShareBatch({
+    required this.profileId,
+    required this.pendingRecordIds,
+    required this.photoPaths,
+  });
+}
+
+/// 记录最近一次发往外部 AI 整理的待处理照片批次，防止混串历史待整理记录序号
+final lastExternalShareBatchProvider =
+    StateProvider<PendingShareBatch?>((ref) => null);
+
 /// 当前语言偏好（跟随系统 / 中文 / English）
 final languageProvider = StateNotifierProvider<LanguageNotifier, AppLanguage>(
   (ref) => LanguageNotifier(),

@@ -124,7 +124,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     return out;
   }
 
-  Future<void> _saveAsPendingRecord(
+  Future<String> _saveAsPendingRecord(
     String profileId,
     List<String> savedPaths,
     AppStrings s,
@@ -147,6 +147,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     await dao.insert(pending);
     await ref.read(timelineProvider.notifier).refresh();
     invalidateRecordQueries(ref);
+    return pending.id;
   }
 
   Future<void> _submitPrimaryAction() async {
@@ -211,10 +212,14 @@ class _CapturePageState extends ConsumerState<CapturePage> {
   ) async {
     final profile = ref.read(currentProfileProvider).valueOrNull ??
         await ref.read(profileDaoProvider).getProfileById(profileId);
+    String? pendingId;
     try {
       final jpegPhotos = <Uint8List>[];
-      for (final path in savedPaths) {
-        final compressed = await PrivacyScrubber.resizePhotoForAiIsolate(path);
+      for (var i = 0; i < savedPaths.length; i++) {
+        final compressed = await PrivacyScrubber.resizePhotoForAiIsolate(
+          savedPaths[i],
+          indexBadge: savedPaths.length > 1 ? i : null,
+        );
         if (compressed != null) jpegPhotos.add(compressed);
       }
       if (jpegPhotos.isEmpty) {
@@ -234,7 +239,11 @@ class _CapturePageState extends ConsumerState<CapturePage> {
             .where((i) => i >= 0 && i < savedPaths.length)
             .map((i) => savedPaths[i])
             .toList(growable: false);
-        final usedPaths = paths.isNotEmpty ? paths : <String>[savedPaths.first];
+        final usedPaths = paths.isNotEmpty
+            ? paths
+            : (result.reports.length == 1 && savedPaths.isNotEmpty
+                ? <String>[savedPaths.first]
+                : <String>[]);
 
         final structured = <String, dynamic>{};
         if (usedPaths.length > 1) {
@@ -250,11 +259,11 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
         final rec = HealthRecord.create(
           profileId: profileId,
-          source: RecordSource.photo,
+          source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
           type: r.type,
           content: scrubbed.isEmpty ? r.content : scrubbed,
           eventTime: r.eventDate ?? DateTime.now(),
-          rawFilePath: usedPaths.first,
+          rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
           structured: structured,
         );
         await dao.insert(rec);
@@ -283,7 +292,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         if (mounted) Navigator.of(context).pop();
       }
     } catch (e) {
-      await _saveAsPendingRecord(profileId, savedPaths, s);
+      pendingId = await _saveAsPendingRecord(profileId, savedPaths, s);
       if (!mounted) return;
       final useExternal = await showDialog<bool>(
         context: context,
@@ -322,7 +331,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
           profileId,
           savedPaths,
           s,
-          alreadySavedPending: true,
+          existingPendingId: pendingId,
         );
       } else {
         Navigator.of(context).pop();
@@ -334,13 +343,17 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     String profileId,
     List<String> savedPaths,
     AppStrings s, {
-    bool alreadySavedPending = false,
+    String? existingPendingId,
   }) async {
     final profile = ref.read(currentProfileProvider).valueOrNull ??
         await ref.read(profileDaoProvider).getProfileById(profileId);
-    if (!alreadySavedPending) {
-      await _saveAsPendingRecord(profileId, savedPaths, s);
-    }
+    final pendingId = existingPendingId ??
+        await _saveAsPendingRecord(profileId, savedPaths, s);
+    ref.read(lastExternalShareBatchProvider.notifier).state = PendingShareBatch(
+      profileId: profileId,
+      pendingRecordIds: [pendingId],
+      photoPaths: List<String>.from(savedPaths),
+    );
 
     final prompt = AiExportFormatter.buildBatchCapturePrompt(
       photoCount: savedPaths.length,
@@ -412,8 +425,16 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     }
 
     if (shouldShare == true) {
+      var sharePaths = savedPaths;
+      if (savedPaths.length > 1) {
+        final tempDir = await getTemporaryDirectory();
+        sharePaths = await PrivacyScrubber.prepareIndexedShareFilesIsolate(
+          savedPaths,
+          tempDirPath: tempDir.path,
+        );
+      }
       await ExternalShareService.shareFiles(
-        filePaths: savedPaths,
+        filePaths: sharePaths,
         text: prompt,
         chooserTitle: s.isEnglish ? 'Share to AI' : '分享给外部 AI',
       );

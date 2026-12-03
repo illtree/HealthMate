@@ -38,6 +38,35 @@ void main() {
       expect(imgInfo.medications, isEmpty);
       expect(imgInfo.allergies, contains('青霉素'));
     });
+
+    test('extracts aspirin prescriptions as medications rather than false allergies', () {
+      const note = '临床诊断：脑血管病；长期口服阿司匹林肠溶片 100mg qd。';
+      final noteInfo = MedicalTextExtractor.extractMedicalInfo(note);
+      expect(noteInfo.allergies, isEmpty);
+      expect(noteInfo.conditions.map((c) => c.name), contains('脑血管病'));
+      expect(noteInfo.medications.map((m) => m.name), contains('阿司匹林肠溶片'));
+
+      const suffixlessRx = '处方：阿司匹林 100mg 每日1次，阿托伐他汀 20mg 每晚1次。';
+      final rxInfo = MedicalTextExtractor.extractMedicalInfo(
+        suffixlessRx,
+        recordType: RecordType.prescription,
+      );
+      expect(rxInfo.allergies, isEmpty);
+      expect(
+        rxInfo.medications.map((m) => m.name),
+        containsAll(['阿司匹林', '阿托伐他汀']),
+      );
+
+      const trueAllergy = '既往有阿司匹林过敏史（皮疹），禁用。';
+      final allergyInfo = MedicalTextExtractor.extractMedicalInfo(trueAllergy);
+      expect(allergyInfo.allergies, contains('阿司匹林'));
+      expect(allergyInfo.medications, isEmpty);
+
+      const mixedLine = '过敏史：青霉素，目前用药：氯吡格雷 75mg qd。';
+      final mixedInfo = MedicalTextExtractor.extractMedicalInfo(mixedLine);
+      expect(mixedInfo.allergies, equals(['青霉素']));
+      expect(mixedInfo.medications.map((m) => m.name), contains('氯吡格雷'));
+    });
   });
 
   group('MedicalTextExtractor type, date, and title helpers', () {

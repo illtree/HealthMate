@@ -101,6 +101,45 @@ Note: {this trailing brace should be ignored}.
       expect(parsed.reports.length, equals(1));
       expect(parsed.reports.first.title, equals('肝功能检查'));
     });
+
+    test('normalizes 1-based photo_indices ([1..6]) to 0-based without dropping last page', () {
+      const oneBasedReply = '''
+{
+  "reports": [
+    {
+      "date": "2026-10-26",
+      "type": "report",
+      "title": "血常规检验报告",
+      "photo_indices": [1],
+      "content": "白细胞计数 5.19×10^9/L"
+    },
+    {
+      "date": "2026-10-26",
+      "type": "medicalNote",
+      "title": "神经内科量表",
+      "photo_indices": [2, 3, 4],
+      "content": "汉密尔顿焦虑量表 14 分"
+    },
+    {
+      "date": "2026-10-26",
+      "type": "report",
+      "title": "生化检验报告",
+      "photo_indices": [5, 6],
+      "content": "ALT 25 U/L"
+    }
+  ],
+  "profile_suggestions": {"allergies": [], "conditions": [], "medications": []}
+}
+''';
+      final parsed = AiVisionService.parseBatchAnalysisJson(
+        oneBasedReply,
+        photoCount: 6,
+      );
+      expect(parsed.reports.length, equals(3));
+      expect(parsed.reports[0].photoIndices, equals([0]));
+      expect(parsed.reports[1].photoIndices, equals([1, 2, 3]));
+      expect(parsed.reports[2].photoIndices, equals([4, 5]));
+    });
   });
 
   group('AiVisionService multi-provider transport adapters', () {

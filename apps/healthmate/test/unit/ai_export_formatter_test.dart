@@ -166,4 +166,31 @@ WBC 12.1 ↑
     expect(merged.conditions, contains('良性前列腺增生'));
     expect(merged.medications, contains('非那雄胺片'));
   });
+
+  test('normalizeBatchReportIndices shifts 1-based external AI indices [1..N] to [0..N-1]', () {
+    const reports = [
+      ParsedAiReportItem(
+        type: RecordType.report,
+        title: '血常规',
+        photoIndices: [1],
+        correctedContent: 'WBC 5.19×10^9/L',
+      ),
+      ParsedAiReportItem(
+        type: RecordType.medicalNote,
+        title: '量表评估',
+        photoIndices: [2, 3, 4],
+        correctedContent: 'HAMA 14',
+      ),
+      ParsedAiReportItem(
+        type: RecordType.report,
+        title: '肝肾功能',
+        photoIndices: [5, 6],
+        correctedContent: 'ALT 24 U/L',
+      ),
+    ];
+    final normalized = AiExportFormatter.normalizeBatchReportIndices(reports, 6);
+    expect(normalized[0].photoIndices, equals([0]));
+    expect(normalized[1].photoIndices, equals([1, 2, 3]));
+    expect(normalized[2].photoIndices, equals([4, 5]));
+  });
 }

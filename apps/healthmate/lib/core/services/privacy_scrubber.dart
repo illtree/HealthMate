@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
 
 /// 医疗文本隐私脱敏与图片后台安全缩放（无离线 OCR）
 class PrivacyScrubber {
@@ -33,6 +34,10 @@ class PrivacyScrubber {
         .replaceAllMapped(
           RegExp(r'([。；;，,：:])\s*n([\u4e00-\u9fa5])'),
           (m) => '${m.group(1)}\n${m.group(2)}',
+        )
+        .replaceAllMapped(
+          RegExp(r'(\d(?:\.\d+)?)(10\^(?:9|12)/[lL])'),
+          (m) => '${m.group(1)}×${m.group(2)}',
         );
 
     final cleanName = patientName?.trim() ?? '';
@@ -64,8 +69,11 @@ class PrivacyScrubber {
     return kept.join('\n').trim();
   }
 
-  /// 同步压缩图片字节至最长边 <= 1600px JPEG（可在单元测试与 Isolate 中直接调用）
-  static Uint8List? compressImageBytesSync(Uint8List bytes) {
+  /// 同步压缩图片字节至最长边 <= 1600px JPEG；多图发送给 AI 时可选择在临时副本左上角绘制 P0/P1 编号角标
+  static Uint8List? compressImageBytesSync(
+    Uint8List bytes, {
+    int? indexBadge,
+  }) {
     final decoded = img.decodeImage(bytes);
     if (decoded == null) return null;
     var oriented = img.bakeOrientation(decoded);
@@ -85,20 +93,93 @@ class PrivacyScrubber {
         );
       }
     }
+    if (indexBadge != null &&
+        indexBadge >= 0 &&
+        oriented.width >= 160 &&
+        oriented.height >= 120) {
+      final label = 'P$indexBadge';
+      final badgeW = math.min(oriented.width - 24, label.length * 32 + 28);
+      final badgeH = math.min(oriented.height - 24, 68);
+      img.fillRect(
+        oriented,
+        x1: 12,
+        y1: 12,
+        x2: 12 + badgeW,
+        y2: 12 + badgeH,
+        color: img.ColorRgb8(17, 24, 39),
+      );
+      img.drawString(
+        oriented,
+        label,
+        font: img.arial48,
+        x: 22,
+        y: 20,
+        color: img.ColorRgb8(255, 255, 255),
+      );
+    }
     return Uint8List.fromList(img.encodeJpg(oriented, quality: 85));
   }
 
   /// 在后台 Isolate 读取并压缩单张照片，避免阻塞 UI 主线程
-  static Future<Uint8List?> resizePhotoForAiIsolate(String filePath) async {
+  static Future<Uint8List?> resizePhotoForAiIsolate(
+    String filePath, {
+    int? indexBadge,
+  }) async {
     try {
       return await Isolate.run(() {
         final file = File(filePath);
         if (!file.existsSync()) return null;
         final bytes = file.readAsBytesSync();
-        return compressImageBytesSync(bytes);
+        return compressImageBytesSync(bytes, indexBadge: indexBadge);
       });
     } catch (_) {
       return null;
+    }
+  }
+
+  /// 多图发给外部 AI 前，在临时目录生成带 P0/P1... 左上角编号的压缩副本（绝不改动档案原图）
+  static Future<List<String>> prepareIndexedShareFilesIsolate(
+    List<String> filePaths, {
+    required String tempDirPath,
+  }) async {
+    if (filePaths.length <= 1) return filePaths;
+    try {
+      return await Isolate.run(() {
+        final ts = DateTime.now().millisecondsSinceEpoch;
+        final shareDir = Directory(p.join(tempDirPath, 'hm_share_$ts'));
+        if (!shareDir.existsSync()) {
+          shareDir.createSync(recursive: true);
+        }
+        final out = <String>[];
+        for (var i = 0; i < filePaths.length; i++) {
+          final srcPath = filePaths[i];
+          try {
+            final srcFile = File(srcPath);
+            if (!srcFile.existsSync()) {
+              out.add(srcPath);
+              continue;
+            }
+            final compressed = compressImageBytesSync(
+              srcFile.readAsBytesSync(),
+              indexBadge: i,
+            );
+            if (compressed == null) {
+              out.add(srcPath);
+              continue;
+            }
+            final dest = File(
+              p.join(shareDir.path, 'P${i.toString().padLeft(2, '0')}.jpg'),
+            );
+            dest.writeAsBytesSync(compressed);
+            out.add(dest.path);
+          } catch (_) {
+            out.add(srcPath);
+          }
+        }
+        return out;
+      });
+    } catch (_) {
+      return filePaths;
     }
   }
 }

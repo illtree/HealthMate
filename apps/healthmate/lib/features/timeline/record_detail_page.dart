@@ -3,12 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import '../../core/database/providers.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_record.dart';
 import '../../core/services/ai_export_formatter.dart';
 import '../../core/services/external_share_service.dart';
 import '../../core/services/medical_text_extractor.dart';
+import '../../core/services/privacy_scrubber.dart';
 import '../settings/settings_page.dart';
 
 class RecordDetailPage extends ConsumerStatefulWidget {
@@ -309,11 +313,257 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
     }
 
     if (!shouldShare) return;
+    var sharePaths = photos;
+    if (_record.isPendingAi && photos.isNotEmpty) {
+      ref.read(lastExternalShareBatchProvider.notifier).state = PendingShareBatch(
+        profileId: _record.profileId,
+        pendingRecordIds: [_record.id],
+        photoPaths: List<String>.from(photos),
+      );
+    }
+    if (photos.length > 1) {
+      final tempDir = await getTemporaryDirectory();
+      sharePaths = await PrivacyScrubber.prepareIndexedShareFilesIsolate(
+        photos,
+        tempDirPath: tempDir.path,
+      );
+    }
     await ExternalShareService.shareFiles(
-      filePaths: photos,
+      filePaths: sharePaths,
       text: fullText,
       chooserTitle: s.isEnglish ? 'Verify with AI' : '发给其他 AI 核实',
     );
+  }
+
+  Future<void> _editLinkedPhotos(AppStrings s) async {
+    final allRecords =
+        await ref.read(recordDaoProvider).exportAll(_record.profileId);
+    if (!mounted) return;
+
+    final currentPaths = _record.photoPaths
+        .where((path) => File(path).existsSync())
+        .toList();
+    final selected = List<String>.from(currentPaths);
+
+    final pool = <({String path, String label})>[];
+    final seen = <String>{};
+    void addCandidate(String path, String label) {
+      if (path.trim().isEmpty || !File(path).existsSync()) return;
+      if (seen.add(path)) {
+        pool.add((path: path, label: label));
+      }
+    }
+
+    for (final path in currentPaths) {
+      addCandidate(
+        path,
+        s.isEnglish ? 'Currently linked' : '当前关联照片',
+      );
+    }
+    for (final r in allRecords) {
+      if (r.isDeleted) continue;
+      final t = r.eventTime;
+      final rDate =
+          '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+      final rTitle = MedicalTextExtractor.buildTimelineTitle(
+        r,
+        isEnglish: s.isEnglish,
+      );
+      for (final path in r.photoPaths) {
+        addCandidate(path, '$rDate · $rTitle');
+      }
+    }
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        s.isEnglish
+                            ? 'Adjust Linked Photos (${selected.length})'
+                            : '调整关联照片（已选 ${selected.length} 张）',
+                        style: Theme.of(ctx).textTheme.titleMedium,
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final picked = await ImagePicker().pickMultiImage();
+                        if (picked.isEmpty) return;
+                        final appDir =
+                            await getApplicationDocumentsDirectory();
+                        final imgDir =
+                            Directory(p.join(appDir.path, 'photos'));
+                        if (!await imgDir.exists()) {
+                          await imgDir.create(recursive: true);
+                        }
+                        final ts = DateTime.now().millisecondsSinceEpoch;
+                        final added = <String>[];
+                        for (var i = 0; i < picked.length; i++) {
+                          final dest = File(
+                            p.join(imgDir.path, 'photo_adj_${ts}_$i.jpg'),
+                          );
+                          await File(picked[i].path).copy(dest.path);
+                          added.add(dest.path);
+                        }
+                        if (!ctx.mounted) return;
+                        setSheetState(() {
+                          for (final path in added) {
+                            addCandidate(
+                              path,
+                              s.isEnglish ? 'From gallery' : '相册新选',
+                            );
+                            if (!selected.contains(path)) {
+                              selected.add(path);
+                            }
+                          }
+                        });
+                      },
+                      icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                      label: Text(s.isEnglish ? 'Gallery' : '相册选图'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (pool.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Center(
+                      child: Text(
+                        s.isEnglish
+                            ? 'No photos saved in this profile yet'
+                            : '当前档案暂无已保存照片',
+                        style: const TextStyle(color: Colors.grey),
+                      ),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 360),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: pool.length,
+                      itemBuilder: (_, idx) {
+                        final item = pool[idx];
+                        final checked = selected.contains(item.path);
+                        final order = selected.indexOf(item.path);
+                        return CheckboxListTile(
+                          value: checked,
+                          contentPadding: EdgeInsets.zero,
+                          secondary: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.file(
+                              File(item.path),
+                              width: 52,
+                              height: 52,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          title: Text(
+                            item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 15),
+                          ),
+                          subtitle: checked
+                              ? Text(
+                                  s.isEnglish
+                                      ? 'Page ${order + 1}'
+                                      : '第 ${order + 1} 页',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF1A7A6E),
+                                  ),
+                                )
+                              : null,
+                          onChanged: (v) => setSheetState(() {
+                            if (v == true) {
+                              if (!selected.contains(item.path)) {
+                                selected.add(item.path);
+                              }
+                            } else {
+                              selected.remove(item.path);
+                            }
+                          }),
+                        );
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: Text(s.cancel),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF1A7A6E),
+                          foregroundColor: Colors.white,
+                        ),
+                        child: Text(s.save),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (saved != true || !mounted) return;
+    final newStructured = Map<String, dynamic>.from(_record.structured);
+    if (selected.length > 1) {
+      newStructured[HealthRecord.kStructuredPhotoPathsKey] = selected;
+    } else {
+      newStructured.remove(HealthRecord.kStructuredPhotoPathsKey);
+    }
+    final updated = HealthRecord(
+      id: _record.id,
+      profileId: _record.profileId,
+      eventTime: _record.eventTime,
+      uploadTime: _record.uploadTime,
+      source: selected.isNotEmpty ? RecordSource.photo : _record.source,
+      type: _record.type,
+      content: _record.content,
+      rawFilePath: selected.isNotEmpty ? selected.first : null,
+      structured: newStructured,
+      tags: _record.tags,
+      isArchived: _record.isArchived,
+      isDeleted: _record.isDeleted,
+      deletedAt: _record.deletedAt,
+    );
+    await ref.read(recordDaoProvider).update(updated);
+    await ref.read(timelineProvider.notifier).refresh();
+    invalidateRecordQueries(ref);
+    if (mounted) {
+      setState(() {
+        _record = updated;
+        _activePhotoIndex = 0;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(s.saved)),
+      );
+    }
   }
 
   void _openFullScreenPhotos(List<String> paths, int initialIndex, AppStrings s) {
@@ -449,13 +699,34 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
               ),
             ),
             const SizedBox(height: 6),
-            Center(
-              child: Text(
-                s.tapPhotoToZoom,
-                style: const TextStyle(fontSize: 13, color: Colors.grey),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  s.tapPhotoToZoom,
+                  style: const TextStyle(fontSize: 13, color: Colors.grey),
+                ),
+                TextButton.icon(
+                  onPressed: () => _editLinkedPhotos(s),
+                  icon: const Icon(Icons.photo_library_outlined, size: 16),
+                  label: Text(
+                    s.isEnglish ? 'Adjust Photos' : '调整照片',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ] else if (_record.type != RecordType.aiReply) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => _editLinkedPhotos(s),
+                icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                label: Text(s.isEnglish ? 'Link Photos' : '关联照片'),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 8),
           ],
 
           Card(

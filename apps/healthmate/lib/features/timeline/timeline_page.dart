@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../core/database/providers.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_profile.dart';
@@ -171,8 +172,11 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     setState(() => _isBatchOrganizing = true);
     try {
       final jpegPhotos = <Uint8List>[];
-      for (final path in photoPaths) {
-        final bytes = await PrivacyScrubber.resizePhotoForAiIsolate(path);
+      for (var i = 0; i < photoPaths.length; i++) {
+        final bytes = await PrivacyScrubber.resizePhotoForAiIsolate(
+          photoPaths[i],
+          indexBadge: photoPaths.length > 1 ? i : null,
+        );
         if (bytes != null) jpegPhotos.add(bytes);
       }
       if (jpegPhotos.isEmpty) {
@@ -196,7 +200,11 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
             .where((i) => i >= 0 && i < photoPaths.length)
             .map((i) => photoPaths[i])
             .toList(growable: false);
-        final usedPaths = paths.isNotEmpty ? paths : <String>[photoPaths.first];
+        final usedPaths = paths.isNotEmpty
+            ? paths
+            : (result.reports.length == 1 && photoPaths.isNotEmpty
+                ? <String>[photoPaths.first]
+                : <String>[]);
 
         final structured = <String, dynamic>{};
         if (usedPaths.length > 1) {
@@ -212,11 +220,11 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
 
         await dao.insert(HealthRecord.create(
           profileId: profileId,
-          source: RecordSource.photo,
+          source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
           type: r.type,
           content: scrubbed.isEmpty ? r.content : scrubbed,
           eventTime: r.eventDate ?? DateTime.now(),
-          rawFilePath: usedPaths.first,
+          rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
           structured: structured,
         ));
       }
@@ -292,6 +300,15 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     }
     if (photoPaths.isEmpty) return;
     final profile = ref.read(currentProfileProvider).valueOrNull;
+    final activeProfileId = ref.read(currentProfileIdProvider);
+    if (activeProfileId != null) {
+      ref.read(lastExternalShareBatchProvider.notifier).state = PendingShareBatch(
+        profileId: activeProfileId,
+        pendingRecordIds:
+            pendingRecords.map((e) => e.id).toList(growable: false),
+        photoPaths: List<String>.from(photoPaths),
+      );
+    }
     final prompt = AiExportFormatter.buildBatchCapturePrompt(
       photoCount: photoPaths.length,
       patientName: profile?.name,
@@ -320,7 +337,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
                 Text(
                   s.isEnglish
                       ? 'Prompt copied. Tapping "Share Photos" sends the photos to your AI app.\nSome AI apps drop attached text when receiving photos—if only photos appear, paste the prompt into the chat box.'
-                      : '提示词已复制到剪贴板，点「去分享照片」会把照片一并发给外部 AI。\n部分 AI 客户端收图时会丢掉附带文字，如只收到图片，在对话框长按「粘贴」提示词即可。',
+                      : '提示词已复制到剪贴板，点「去分享照片」会把照片一并发给外部 AI。\n部分 AI 客户端收图时会丢掉附带文字，如只收到图片，在对话框长按「粘贴」即可。',
                   style: const TextStyle(fontSize: 15, height: 1.5),
                 ),
                 const SizedBox(height: 8),
@@ -362,8 +379,16 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     }
 
     if (shouldShare == true) {
+      var sharePaths = photoPaths;
+      if (photoPaths.length > 1) {
+        final tempDir = await getTemporaryDirectory();
+        sharePaths = await PrivacyScrubber.prepareIndexedShareFilesIsolate(
+          photoPaths,
+          tempDirPath: tempDir.path,
+        );
+      }
       await ExternalShareService.shareFiles(
-        filePaths: photoPaths,
+        filePaths: sharePaths,
         text: prompt,
         chooserTitle: s.isEnglish ? 'Share to AI' : '分享给外部 AI',
       );
@@ -471,27 +496,57 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
 
       ref.read(lastImportedClipboardProvider.notifier).state = rawText;
 
+      final lastBatch = ref.read(lastExternalShareBatchProvider);
+      final pendingIdSet = pendingRecords.map((r) => r.id).toSet();
+      final useLastBatch = lastBatch != null &&
+          lastBatch.profileId == profileId &&
+          lastBatch.photoPaths.isNotEmpty &&
+          lastBatch.pendingRecordIds.isNotEmpty &&
+          lastBatch.pendingRecordIds.every(pendingIdSet.contains);
+
+      final targetPendingRecords = useLastBatch
+          ? pendingRecords
+              .where((r) => lastBatch.pendingRecordIds.contains(r.id))
+              .toList(growable: false)
+          : pendingRecords;
+
       final pendingPhotos = <String>[];
-      for (final rec in pendingRecords) {
-        for (final path in rec.photoPaths) {
+      if (useLastBatch) {
+        for (final path in lastBatch.photoPaths) {
           if (File(path).existsSync() && !pendingPhotos.contains(path)) {
             pendingPhotos.add(path);
           }
         }
+      } else {
+        for (final rec in targetPendingRecords) {
+          for (final path in rec.photoPaths) {
+            if (File(path).existsSync() && !pendingPhotos.contains(path)) {
+              pendingPhotos.add(path);
+            }
+          }
+        }
       }
 
+      final normalizedReports = AiExportFormatter.normalizeBatchReportIndices(
+        parsed.reports,
+        pendingPhotos.length,
+      );
+
       final dao = ref.read(recordDaoProvider);
-      if (pendingRecords.isNotEmpty) {
-        for (final rec in pendingRecords) {
+      if (targetPendingRecords.isNotEmpty) {
+        for (final rec in targetPendingRecords) {
           await dao.softDelete(rec.id);
         }
+      }
+      if (useLastBatch) {
+        ref.read(lastExternalShareBatchProvider.notifier).state = null;
       }
 
       final existingRecords = await dao.exportAll(profileId);
       final coveredIndices = <int>{};
       var insertedReports = 0;
 
-      for (final item in parsed.reports) {
+      for (final item in normalizedReports) {
         final validIdx = item.photoIndices
             .where((i) => i >= 0 && i < pendingPhotos.length)
             .toList(growable: false);
@@ -501,10 +556,12 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
             .toList(growable: false);
         final usedPaths = mappedPaths.isNotEmpty
             ? mappedPaths
-            : (pendingPhotos.isNotEmpty
+            : (normalizedReports.length == 1 && pendingPhotos.length == 1
                 ? <String>[pendingPhotos.first]
                 : <String>[]);
-        if (mappedPaths.isEmpty && pendingPhotos.isNotEmpty) {
+        if (mappedPaths.isEmpty &&
+            normalizedReports.length == 1 &&
+            pendingPhotos.length == 1) {
           coveredIndices.add(0);
         }
 

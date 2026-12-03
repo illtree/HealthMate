@@ -24,3 +24,9 @@ healthy_bundle.txt
 *.apk
 build/
 .dart_tool/
+android/key.properties
+.env
+.env.*
+*.hmshare.json
+*.bundle
+*.aab

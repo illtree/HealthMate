@@ -371,6 +371,25 @@ class AiVisionService {
     }
 
     final rawReports = decoded['reports'];
+    final allRawIndices = <int>[];
+    if (rawReports is List) {
+      for (final item in rawReports) {
+        if (item is! Map) continue;
+        final rawIdx = item['photo_indices'];
+        if (rawIdx is List) {
+          for (final entry in rawIdx) {
+            final idx = entry is int ? entry : int.tryParse(entry.toString());
+            if (idx != null) allRawIndices.add(idx);
+          }
+        }
+      }
+    }
+    final isOneBased = photoCount > 0 &&
+        allRawIndices.isNotEmpty &&
+        !allRawIndices.contains(0) &&
+        allRawIndices.every((idx) => idx >= 1 && idx <= photoCount) &&
+        allRawIndices.contains(photoCount);
+
     final reports = <AiAnalyzedReport>[];
     final coveredIndices = <int>{};
 
@@ -387,7 +406,8 @@ class AiVisionService {
         final validIdx = <int>[];
         if (rawIdx is List) {
           for (final entry in rawIdx) {
-            final idx = entry is int ? entry : int.tryParse(entry.toString());
+            var idx = entry is int ? entry : int.tryParse(entry.toString());
+            if (idx != null && isOneBased) idx = idx - 1;
             if (idx != null &&
                 (photoCount <= 0 || (idx >= 0 && idx < photoCount)) &&
                 !validIdx.contains(idx)) {
@@ -449,13 +469,19 @@ class AiVisionService {
     bool isEnglish = false,
   }) async {
     final cleanName = patientName?.trim() ?? '';
+    final indexRuleEn = jpegPhotos.length > 1
+        ? 'Each attached photo is labeled with an index tag (Photo index 0..${jpegPhotos.length - 1} / corner badge P0..P${jpegPhotos.length - 1}). "photo_indices" MUST strictly match those exact 0-based P numbers from the photos (never start at 1). '
+        : '';
+    final indexRuleZh = jpegPhotos.length > 1
+        ? '每张照片前都附带编号（Photo index 0..${jpegPhotos.length - 1}）且左上角印有 P0..P${jpegPhotos.length - 1} 角标，photo_indices 中的数字必须严格填写对应照片上的 0 起始 P 编号（切勿从 1 开始或错位）。'
+        : '';
     final systemInstruction = isEnglish
-        ? 'You are a medical records organizer. Analyze all attached photos (0-indexed from 0 to ${jpegPhotos.length - 1}). '
+        ? 'You are a medical records organizer. Analyze all attached photos (0-indexed from 0 to ${jpegPhotos.length - 1}). $indexRuleEn'
             'Split distinct medical documents into separate items in "reports" and order multi-page photos of the same document in "photo_indices". '
             'Extract YYYY-MM-DD date, type ("report" | "medicalNote" | "prescription" | "other"), concise title, and privacy-scrubbed clinical content (remove patient name${cleanName.isNotEmpty ? " ($cleanName)" : ""}, phone, address, ID numbers, and hospital ads/headers). '
             'Also extract any explicitly confirmed allergies, chronic conditions/diagnoses (exclude negated/suspected/family history), and current prescribed medications into "profile_suggestions" (leave [] if none). '
             'Return STRICT JSON only: {"reports":[{"date":"YYYY-MM-DD","type":"report","title":"...","photo_indices":[0],"content":"..."}],"profile_suggestions":{"allergies":[],"conditions":[],"medications":[]}}.'
-        : '你是专业的个人病历整理助手。请查看全部附带照片（按顺序从 0 到 ${jpegPhotos.length - 1} 编号）。'
+        : '你是专业的个人病历整理助手。请查看全部附带照片（按 0 到 ${jpegPhotos.length - 1} 编号）。$indexRuleZh'
             '1) 若照片属于不同日期或不同项目，请拆分成多条 reports；若同一份报告有正反面或多页，请在 photo_indices 中按第1页、第2页顺序合并排列。'
             '2) 准确提取报告产生日期 (YYYY-MM-DD)、类型 ("report"|"medicalNote"|"prescription"|"other")、简明标题，以及剔除患者姓名${cleanName.isNotEmpty ? "（$cleanName）" : ""}、电话、住址、卡号与医院广告页脚后的干净正文。'
             '3) 若病历或处方中明确出现过敏史、确诊慢性病/诊断（排除否认/待排/家族史）及当前医嘱用药，请务必提取填入 profile_suggestions（allergies、conditions、medications），没有则留空 []。'
@@ -538,12 +564,16 @@ class AiVisionService {
         final parts = <Map<String, dynamic>>[
           {'text': t.text},
           if (isLastUser)
-            ...attachedPhotos.map((bytes) => {
-                  'inline_data': {
-                    'mime_type': 'image/jpeg',
-                    'data': base64Encode(bytes),
-                  },
-                }),
+            for (var pIdx = 0; pIdx < attachedPhotos.length; pIdx++) ...[
+              if (attachedPhotos.length > 1)
+                {'text': '[Photo index $pIdx / P$pIdx]'},
+              {
+                'inline_data': {
+                  'mime_type': 'image/jpeg',
+                  'data': base64Encode(attachedPhotos[pIdx]),
+                },
+              },
+            ],
         ];
         contents.add({
           'role': t.isUser ? 'user' : 'model',
@@ -590,14 +620,18 @@ class AiVisionService {
           messages.add({
             'role': 'user',
             'content': [
-              ...attachedPhotos.map((bytes) => {
-                    'type': 'image',
-                    'source': {
-                      'type': 'base64',
-                      'media_type': 'image/jpeg',
-                      'data': base64Encode(bytes),
-                    },
-                  }),
+              for (var pIdx = 0; pIdx < attachedPhotos.length; pIdx++) ...[
+                if (attachedPhotos.length > 1)
+                  {'type': 'text', 'text': '[Photo index $pIdx / P$pIdx]'},
+                {
+                  'type': 'image',
+                  'source': {
+                    'type': 'base64',
+                    'media_type': 'image/jpeg',
+                    'data': base64Encode(attachedPhotos[pIdx]),
+                  },
+                },
+              ],
               {'type': 'text', 'text': t.text},
             ],
           });
@@ -646,12 +680,16 @@ class AiVisionService {
           'role': 'user',
           'content': [
             {'type': 'text', 'text': t.text},
-            ...attachedPhotos.map((bytes) => {
-                  'type': 'image_url',
-                  'image_url': {
-                    'url': 'data:image/jpeg;base64,${base64Encode(bytes)}',
-                  },
-                }),
+            for (var pIdx = 0; pIdx < attachedPhotos.length; pIdx++) ...[
+              if (attachedPhotos.length > 1)
+                {'type': 'text', 'text': '[Photo index $pIdx / P$pIdx]'},
+              {
+                'type': 'image_url',
+                'image_url': {
+                  'url': 'data:image/jpeg;base64,${base64Encode(attachedPhotos[pIdx])}',
+                },
+              },
+            ],
           ],
         });
       } else {
