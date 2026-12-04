@@ -1029,11 +1029,16 @@ class _ArchiveSharePageState extends ConsumerState<ArchiveSharePage> {
       await switchActiveProfile(ref, result.profileId);
 
       if (mounted) {
+        final msg = result.skippedDuplicates > 0
+            ? (s.isEnglish
+                ? 'Imported "${result.profileName}": ${result.importedRecords} added, ${result.skippedDuplicates} duplicate(s) skipped'
+                : '已导入「${result.profileName}」，新增 ${result.importedRecords} 条，跳过 ${result.skippedDuplicates} 条重复记录')
+            : (s.isEnglish
+                ? 'Imported "${result.profileName}" (${result.importedRecords} records)'
+                : '已导入「${result.profileName}」，新增 ${result.importedRecords} 条记录');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(s.isEnglish
-                ? 'Imported "${result.profileName}" (${result.importedRecords} records)'
-                : '已导入「${result.profileName}」，新增 ${result.importedRecords} 条记录'),
+            content: Text(msg),
             backgroundColor: const Color(0xFF1A7A6E),
           ),
         );

@@ -106,5 +106,81 @@ void main() {
         equals('Lipid Panel'),
       );
     });
+
+    test('normalizeCapturedRecordDate fixes uncalibrated monitor year while preserving historical hospital reports', () {
+      final refDate = DateTime(2026, 12, 4, 13, 15);
+      final bpFixed = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: DateTime(2024, 12, 4),
+        title: '血压检测记录',
+        content: '设备显示年份：2024年；高压（收缩压）：132 mmHg；低压：90 mmHg',
+        referenceDate: refDate,
+      );
+      expect(bpFixed.year, equals(2026));
+      expect(bpFixed.month, equals(12));
+      expect(bpFixed.day, equals(4));
+
+      final glucoseFixed = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: DateTime(2024, 12, 4),
+        title: '血糖检测记录',
+        content: '检测时间：12月04日 5:13；血糖：9.9 mmol/L',
+        referenceDate: refDate,
+      );
+      expect(glucoseFixed.year, equals(2026));
+
+      final labKept = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: DateTime(2024, 10, 26),
+        title: '凝血检验报告单',
+        content: '某人民医院检验科报告单 凝血酶原时间活动度84%',
+        referenceDate: refDate,
+      );
+      expect(labKept, equals(DateTime(2024, 10, 26)));
+
+      final futureClamped = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: DateTime(2028, 12, 4),
+        title: '凝血检验报告单',
+        content: '某人民医院检验科报告单 凝血酶原时间活动度84%',
+        referenceDate: refDate,
+      );
+      expect(futureClamped.year, equals(2026));
+      expect(futureClamped.month, equals(12));
+      expect(futureClamped.day, equals(4));
+    });
+
+    test('findDuplicateRecord catches same-day duplicate reports without false positives on distinct BP readings', () {
+      final existingLab = HealthRecord.create(
+        profileId: 'p1',
+        source: RecordSource.photo,
+        type: RecordType.report,
+        eventTime: DateTime(2026, 10, 26),
+        content: '凝血酶原时间活动度84%；凝血酶原时间13.4s；INR 1.12；纤维蛋白原 3.21 g/L',
+        structured: const {HealthRecord.kStructuredCustomTitleKey: '凝血检验报告单'},
+      );
+      final existingBp = HealthRecord.create(
+        profileId: 'p1',
+        source: RecordSource.photo,
+        type: RecordType.other,
+        eventTime: DateTime(2026, 12, 4, 8, 0),
+        content: '高压（收缩压）：132 mmHg；低压：90 mmHg；脉搏：74',
+        structured: const {HealthRecord.kStructuredCustomTitleKey: '血压检测记录'},
+      );
+
+      final dupLab = MedicalTextExtractor.findDuplicateRecord(
+        existingRecords: [existingLab, existingBp],
+        eventDate: DateTime(2026, 10, 26),
+        type: RecordType.report,
+        title: '凝血检验报告',
+        content: '凝血酶原活动度 84%，PT 13.4s，INR 1.12，纤维蛋白原3.21g/L',
+      );
+      expect(dupLab?.id, equals(existingLab.id));
+
+      final distinctBp = MedicalTextExtractor.findDuplicateRecord(
+        existingRecords: [existingLab, existingBp],
+        eventDate: DateTime(2026, 12, 4, 19, 30),
+        type: RecordType.other,
+        title: '血压检测记录',
+        content: '高压（收缩压）：118 mmHg；低压：76 mmHg；脉搏：68',
+      );
+      expect(distinctBp, isNull);
+    });
   });
 }

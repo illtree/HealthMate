@@ -506,4 +506,182 @@ class MedicalTextExtractor {
     }
     return record.localizedTypeLabel(isEnglish);
   }
+
+  static bool _looksLikeHomeMonitorReading(String title, String content) {
+    final combined = '$title $content'.toLowerCase();
+    const monitorCues = [
+      '血压',
+      '高压',
+      '低压',
+      '收缩压',
+      '舒张压',
+      '脉搏',
+      '血糖',
+      '体温',
+      '血氧',
+      '设备显示',
+      '血压计',
+      '血糖仪',
+      'blood pressure',
+      'systolic',
+      'diastolic',
+      'glucometer',
+      'blood glucose',
+      'oximeter',
+    ];
+    const hospitalLabCues = [
+      '检验科',
+      '检验报告',
+      '检查报告',
+      '参考区间',
+      '参考值',
+      '样本号',
+      '条码号',
+      '门诊病历',
+      '出院',
+      '住院',
+      '医院',
+      'hospital',
+      'laboratory',
+      'reference range',
+    ];
+    final hasMonitor = monitorCues.any(combined.contains);
+    final hasHospital = hospitalLabCues.any(combined.contains);
+    return hasMonitor && !hasHospital;
+  }
+
+  /// 修正家用仪器（血压计/血糖仪等）因内置时钟未校准导致的过时年份，并全局拦截误设的未来日期（绝不影响正常历史报告）
+  static DateTime normalizeCapturedRecordDate({
+    DateTime? parsedDate,
+    required String title,
+    required String content,
+    DateTime? referenceDate,
+  }) {
+    final now = referenceDate ?? DateTime.now();
+    if (parsedDate == null) return now;
+    final maxAllowed = DateTime(now.year, now.month, now.day, 23, 59, 59)
+        .add(const Duration(days: 1));
+    if (parsedDate.isAfter(maxAllowed)) {
+      return DateTime(now.year, now.month, now.day, now.hour, now.minute);
+    }
+    if (parsedDate.year < now.year &&
+        _looksLikeHomeMonitorReading(title, content)) {
+      return DateTime(now.year, now.month, now.day, now.hour, now.minute);
+    }
+    return parsedDate;
+  }
+
+  static String _normTitleCore(String title) {
+    var t = title.toLowerCase().trim();
+    t = t.replaceAll(
+      RegExp(r'(?:检验报告单|检查报告单|检验报告|检查报告|报告单|检测记录|记录|[\s\-_:：()（）]+)'),
+      '',
+    );
+    return t;
+  }
+
+  static List<String> _extractClinicalNumbers(String content) {
+    var stripped = content.replaceAll(
+      RegExp(r'\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?'),
+      ' ',
+    );
+    stripped = stripped.replaceAll(
+      RegExp(r'\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?'),
+      ' ',
+    );
+    stripped = stripped.replaceAll(RegExp(r'\b\d{1,2}:\d{2}\b'), ' ');
+    stripped = stripped.replaceAll(RegExp(r'10\^\d+'), ' ');
+    return RegExp(r'\d+(?:\.\d+)?')
+        .allMatches(stripped)
+        .map((m) => double.tryParse(m.group(0)!))
+        .whereType<double>()
+        .map((v) => v == v.roundToDouble() ? v.toInt().toString() : v.toString())
+        .toList(growable: false);
+  }
+
+  static double _multisetDice(List<String> a, List<String> b) {
+    if (a.isEmpty || b.isEmpty) return 0.0;
+    final counts = <String, int>{};
+    for (final item in a) {
+      counts[item] = (counts[item] ?? 0) + 1;
+    }
+    var matches = 0;
+    for (final item in b) {
+      final c = counts[item] ?? 0;
+      if (c > 0) {
+        matches++;
+        counts[item] = c - 1;
+      }
+    }
+    return (2.0 * matches) / (a.length + b.length);
+  }
+
+  static double _charBigramDice(String a, String b) {
+    String clean(String s) => s
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^0-9a-z\u4e00-\u9fa5]'), '');
+    final ca = clean(a);
+    final cb = clean(b);
+    if (ca.isEmpty || cb.isEmpty) return 0.0;
+    if (ca == cb) return 1.0;
+    if (ca.length < 2 || cb.length < 2) {
+      return ca == cb ? 1.0 : 0.0;
+    }
+    final ga = <String>[];
+    for (var i = 0; i < ca.length - 1; i++) {
+      ga.add(ca.substring(i, i + 2));
+    }
+    final gb = <String>[];
+    for (var i = 0; i < cb.length - 1; i++) {
+      gb.add(cb.substring(i, i + 2));
+    }
+    return _multisetDice(ga, gb);
+  }
+
+  /// 检查新整理出的报告是否与档案中已有记录同日高度重复（同日不同数值的血压/血糖测量绝不误判）
+  static HealthRecord? findDuplicateRecord({
+    required List<HealthRecord> existingRecords,
+    required DateTime eventDate,
+    required RecordType type,
+    required String title,
+    required String content,
+    Set<String> ignoreRecordIds = const {},
+  }) {
+    final candTitleCore = _normTitleCore(title);
+    final candNums = _extractClinicalNumbers(content);
+    for (final existing in existingRecords) {
+      if (existing.isDeleted || existing.isPendingAi) continue;
+      if (ignoreRecordIds.contains(existing.id)) continue;
+
+      final et = existing.eventTime;
+      if (et.year != eventDate.year ||
+          et.month != eventDate.month ||
+          et.day != eventDate.day) {
+        continue;
+      }
+
+      final existTitle = buildTimelineTitle(existing);
+      final existTitleCore = _normTitleCore(existTitle);
+      final titleCompatible = candTitleCore.isNotEmpty &&
+          existTitleCore.isNotEmpty &&
+          (candTitleCore == existTitleCore ||
+              candTitleCore.contains(existTitleCore) ||
+              existTitleCore.contains(candTitleCore));
+      if (existing.type != type && !titleCompatible) continue;
+
+      final existNums = _extractClinicalNumbers(existing.content);
+      final textDice = _charBigramDice(content, existing.content);
+
+      if (candNums.length >= 2 && existNums.length >= 2) {
+        final numDice = _multisetDice(candNums, existNums);
+        if (numDice < 0.72) continue;
+        if (numDice >= 0.75 && (textDice >= 0.55 || titleCompatible)) {
+          return existing;
+        }
+      } else if (textDice >= 0.78 && (titleCompatible || existing.type == type)) {
+        return existing;
+      }
+    }
+    return null;
+  }
 }

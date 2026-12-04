@@ -9,26 +9,146 @@ import 'database_helper.dart';
 import 'profile_dao.dart';
 import 'record_dao.dart';
 
-const _secureStorage = FlutterSecureStorage();
+const _secureStorage = FlutterSecureStorage(
+  aOptions: AndroidOptions(
+    encryptedSharedPreferences: true,
+    resetOnError: true,
+  ),
+);
+const _legacySecureStorage = FlutterSecureStorage();
 const _activeProfileIdKey = 'healthmate_active_profile_id';
 const _languagePrefKey = 'healthmate_language';
 const _aiConfigPrefKey = 'healthmate_ai_config';
 const _skipExternalAiGuidePrefKey = 'healthmate_skip_external_ai_guide';
 
+abstract class AppPrefsStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+/// 将 Key 等配置双写到本地 SQLCipher 加密库 app_preferences 表与 FlutterSecureStorage，彻底避免 Android 重启后丢失
+class _AppPrefsStore implements AppPrefsStore {
+  const _AppPrefsStore();
+
+  static const _AppPrefsStore instance = _AppPrefsStore();
+  static const _table = 'app_preferences';
+
+  static Future<void> _ensureTable(dynamic db) async {
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS $_table (key TEXT PRIMARY KEY, value TEXT)',
+    );
+  }
+
+  static Future<void> _writeDb(String key, String value) async {
+    final db = await DatabaseHelper.instance.database;
+    await _ensureTable(db);
+    await db.rawInsert(
+      'INSERT OR REPLACE INTO $_table (key, value) VALUES (?, ?)',
+      [key, value],
+    );
+  }
+
+  @override
+  Future<String?> read(String key) async {
+    try {
+      final db = await DatabaseHelper.instance.database;
+      await _ensureTable(db);
+      final rows = await db.rawQuery(
+        'SELECT value FROM $_table WHERE key = ? LIMIT 1',
+        [key],
+      );
+      if (rows.isNotEmpty) {
+        final v = rows.first['value']?.toString();
+        if (v != null && v.isNotEmpty) return v;
+      }
+    } catch (_) {}
+
+    try {
+      final v = await _secureStorage.read(key: key);
+      if (v != null && v.isNotEmpty) {
+        try {
+          await _writeDb(key, v);
+        } catch (_) {}
+        return v;
+      }
+    } catch (_) {}
+
+    try {
+      final vLegacy = await _legacySecureStorage.read(key: key);
+      if (vLegacy != null && vLegacy.isNotEmpty) {
+        try {
+          await _writeDb(key, vLegacy);
+        } catch (_) {}
+        return vLegacy;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    var dbSaved = false;
+    Object? lastError;
+    try {
+      await _writeDb(key, value);
+      dbSaved = true;
+    } catch (e) {
+      lastError = e;
+    }
+
+    var secSaved = false;
+    try {
+      await _secureStorage.write(key: key, value: value);
+      secSaved = true;
+    } catch (e) {
+      lastError ??= e;
+    }
+
+    if (!dbSaved && !secSaved && lastError != null) {
+      throw lastError;
+    }
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    try {
+      final db = await DatabaseHelper.instance.database;
+      await _ensureTable(db);
+      await db.rawDelete('DELETE FROM $_table WHERE key = ?', [key]);
+    } catch (_) {}
+    try {
+      await _secureStorage.delete(key: key);
+    } catch (_) {}
+    try {
+      await _legacySecureStorage.delete(key: key);
+    } catch (_) {}
+  }
+}
+
+final appPrefsStoreProvider = Provider<AppPrefsStore>(
+  (ref) => _AppPrefsStore.instance,
+);
+
 /// 是否跳过外部 AI 分享前提示弹窗（勾选“不再提示”后持久化）
 final skipExternalAiGuideProvider =
     StateNotifierProvider<SkipExternalAiGuideNotifier, bool>(
-  (ref) => SkipExternalAiGuideNotifier(),
+  (ref) => SkipExternalAiGuideNotifier(ref.watch(appPrefsStoreProvider)),
 );
 
 class SkipExternalAiGuideNotifier extends StateNotifier<bool> {
-  SkipExternalAiGuideNotifier() : super(false) {
+  final AppPrefsStore _store;
+
+  SkipExternalAiGuideNotifier([AppPrefsStore? store])
+      : _store = store ?? _AppPrefsStore.instance,
+        super(false) {
     _load();
   }
 
   Future<void> _load() async {
     try {
-      final raw = await _secureStorage.read(key: _skipExternalAiGuidePrefKey);
+      final raw = await _store.read(_skipExternalAiGuidePrefKey);
       if (raw == 'true') state = true;
     } catch (_) {}
   }
@@ -37,12 +157,9 @@ class SkipExternalAiGuideNotifier extends StateNotifier<bool> {
     state = skip;
     try {
       if (skip) {
-        await _secureStorage.write(
-          key: _skipExternalAiGuidePrefKey,
-          value: 'true',
-        );
+        await _store.write(_skipExternalAiGuidePrefKey, 'true');
       } else {
-        await _secureStorage.delete(key: _skipExternalAiGuidePrefKey);
+        await _store.delete(_skipExternalAiGuidePrefKey);
       }
     } catch (_) {}
   }
@@ -69,17 +186,21 @@ final lastExternalShareBatchProvider =
 
 /// 当前语言偏好（跟随系统 / 中文 / English）
 final languageProvider = StateNotifierProvider<LanguageNotifier, AppLanguage>(
-  (ref) => LanguageNotifier(),
+  (ref) => LanguageNotifier(ref.watch(appPrefsStoreProvider)),
 );
 
 class LanguageNotifier extends StateNotifier<AppLanguage> {
-  LanguageNotifier() : super(AppLanguage.system) {
+  final AppPrefsStore _store;
+
+  LanguageNotifier([AppPrefsStore? store])
+      : _store = store ?? _AppPrefsStore.instance,
+        super(AppLanguage.system) {
     _load();
   }
 
   Future<void> _load() async {
     try {
-      final raw = await _secureStorage.read(key: _languagePrefKey);
+      final raw = await _store.read(_languagePrefKey);
       if (raw != null) {
         final match = AppLanguage.values.where((e) => e.name == raw);
         if (match.isNotEmpty) state = match.first;
@@ -90,7 +211,7 @@ class LanguageNotifier extends StateNotifier<AppLanguage> {
   Future<void> setLanguage(AppLanguage lang) async {
     state = lang;
     try {
-      await _secureStorage.write(key: _languagePrefKey, value: lang.name);
+      await _store.write(_languagePrefKey, lang.name);
     } catch (_) {}
   }
 }
@@ -111,19 +232,28 @@ final appStringsProvider = Provider<AppStrings>((ref) {
   return AppStrings(isEnglish: isEnglish);
 });
 
-/// 内置 AI 接口配置（本地加密存储；未配置 Key 时自动走免费外部 AI 流）
+/// 内置 AI 接口配置（SQLCipher + FlutterSecureStorage 双重加密持久化；未配置 Key 时自动走免费外部 AI 流）
 final aiConfigProvider = StateNotifierProvider<AiConfigNotifier, AiConfig>(
-  (ref) => AiConfigNotifier(),
+  (ref) => AiConfigNotifier(ref.watch(appPrefsStoreProvider)),
 );
 
 class AiConfigNotifier extends StateNotifier<AiConfig> {
-  AiConfigNotifier() : super(AiConfig.empty()) {
-    _load();
+  final AppPrefsStore _store;
+  late final Future<void> _initialLoad;
+  bool _userMutated = false;
+
+  AiConfigNotifier([AppPrefsStore? store])
+      : _store = store ?? _AppPrefsStore.instance,
+        super(AiConfig.empty()) {
+    _initialLoad = _load();
   }
+
+  Future<void> ensureLoaded() => _initialLoad;
 
   Future<void> _load() async {
     try {
-      final raw = await _secureStorage.read(key: _aiConfigPrefKey);
+      final raw = await _store.read(_aiConfigPrefKey);
+      if (_userMutated) return;
       if (raw != null && raw.trim().isNotEmpty) {
         state = AiConfig.fromJsonString(raw);
       }
@@ -131,20 +261,15 @@ class AiConfigNotifier extends StateNotifier<AiConfig> {
   }
 
   Future<void> saveConfig(AiConfig config) async {
+    _userMutated = true;
     state = config;
-    try {
-      await _secureStorage.write(
-        key: _aiConfigPrefKey,
-        value: config.toJsonString(),
-      );
-    } catch (_) {}
+    await _store.write(_aiConfigPrefKey, config.toJsonString());
   }
 
   Future<void> clearConfig() async {
+    _userMutated = true;
     state = AiConfig.empty();
-    try {
-      await _secureStorage.delete(key: _aiConfigPrefKey);
-    } catch (_) {}
+    await _store.delete(_aiConfigPrefKey);
   }
 }
 
@@ -178,22 +303,27 @@ final allProfilesProvider = FutureProvider<List<HealthProfile>>((ref) async {
   return ref.read(profileDaoProvider).getAllProfiles();
 });
 
-Future<String?> loadPersistedActiveProfileId() async {
-  return _secureStorage.read(key: _activeProfileIdKey);
+Future<String?> loadPersistedActiveProfileId({AppPrefsStore? store}) async {
+  return (store ?? _AppPrefsStore.instance).read(_activeProfileIdKey);
 }
 
-Future<String?> loadLastProfileId() => loadPersistedActiveProfileId();
+Future<String?> loadLastProfileId({AppPrefsStore? store}) =>
+    loadPersistedActiveProfileId(store: store);
 
-Future<void> savePersistedActiveProfileId(String? profileId) async {
+Future<void> savePersistedActiveProfileId(
+  String? profileId, {
+  AppPrefsStore? store,
+}) async {
+  final target = store ?? _AppPrefsStore.instance;
   if (profileId == null || profileId.isEmpty) {
-    await _secureStorage.delete(key: _activeProfileIdKey);
+    await target.delete(_activeProfileIdKey);
   } else {
-    await _secureStorage.write(key: _activeProfileIdKey, value: profileId);
+    await target.write(_activeProfileIdKey, profileId);
   }
 }
 
-Future<void> saveLastProfileId(String? profileId) =>
-    savePersistedActiveProfileId(profileId);
+Future<void> saveLastProfileId(String? profileId, {AppPrefsStore? store}) =>
+    savePersistedActiveProfileId(profileId, store: store);
 
 void invalidateProfileQueries(WidgetRef ref) {
   ref.invalidate(allProfilesProvider);
@@ -208,14 +338,20 @@ void invalidateRecordQueries(WidgetRef ref) {
 }
 
 Future<void> switchActiveProfile(WidgetRef ref, String profileId) async {
-  await savePersistedActiveProfileId(profileId);
+  await savePersistedActiveProfileId(
+    profileId,
+    store: ref.read(appPrefsStoreProvider),
+  );
   ref.read(currentProfileIdProvider.notifier).state = profileId;
   invalidateProfileQueries(ref);
   invalidateRecordQueries(ref);
 }
 
 Future<void> resetActiveProfile(WidgetRef ref) async {
-  await savePersistedActiveProfileId(null);
+  await savePersistedActiveProfileId(
+    null,
+    store: ref.read(appPrefsStoreProvider),
+  );
   ref.read(currentProfileIdProvider.notifier).state = null;
   invalidateProfileQueries(ref);
   invalidateRecordQueries(ref);

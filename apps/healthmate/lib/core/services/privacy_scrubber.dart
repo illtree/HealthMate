@@ -2,14 +2,16 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+import '../models/health_record.dart';
 
 /// 医疗文本隐私脱敏与图片后台安全缩放（无离线 OCR）
 class PrivacyScrubber {
   static final _noisyPairRegex = RegExp(
     r'(?:患者姓名|患者性别|Patient\s*Name|Name|姓\s*名|性\s*别|年\s*龄|患者类型|病人号|门诊号|住院号|病历号|就诊号|检查号|样本号|条码号|流水号|标本编号|床号|现\s*住\s*址|家庭住址|通讯地址|住\s*址|工作\s*单位|单位名称?|邮\s*编|联系电话|电\s*话|手\s*机|手机号|Phone|Tel|Address|ID\s*No|身份证号|医保卡号|就诊卡号|卡号|申请医师|申请医生|送检医师|送检医生|检查技师|检验者|审核者|操作者|报告医师|Physician|Doctor|打印时间|Print\s*Time|预约方式)'
-    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,10}\s*[:：])).)*',
+    r'\s*[:：]\s*(?:(?!(?:[\u4e00-\u9fa5A-Za-z]{2,10}\s*[:：]|[；;，,。\r\n])).)*',
     caseSensitive: false,
   );
 
@@ -57,10 +59,16 @@ class PrivacyScrubber {
           .replaceAll(_noisyPairRegex, ' ')
           .replaceAll(_phoneRegex, ' ')
           .replaceAll(_hospitalPhraseRegex, ' ')
+          .replaceAllMapped(
+            RegExp(r'([；;，,])\s*[；;，,]+'),
+            (m) => m.group(1)!,
+          )
+          .replaceAll(RegExp(r'^[；;，,。、\s]+'), '')
           .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
           .trim();
 
-      if (line.isEmpty || RegExp(r'^[()（）\s·、:：\-]+$').hasMatch(line)) {
+      if (line.isEmpty ||
+          RegExp(r'^[()（）\s·、:：；;,，。\-]+$').hasMatch(line)) {
         continue;
       }
       kept.add(line);
@@ -181,5 +189,56 @@ class PrivacyScrubber {
     } catch (_) {
       return filePaths;
     }
+  }
+
+  /// 计算原始图片字节的 SHA-256 哈希，用于识图前零消耗拦重
+  static String computeBytesSha256(Uint8List bytes) {
+    return sha256.convert(bytes).toString();
+  }
+
+  /// 异步计算单个本地图片文件的 SHA-256 哈希
+  static Future<String?> computeFileSha256(String filePath) async {
+    try {
+      final file = File(filePath);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return sha256.convert(bytes).toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 批量计算文件列表的 SHA-256（去重保序）
+  static Future<List<String>> computeFilesSha256(List<String> filePaths) async {
+    final hashes = <String>[];
+    final seen = <String>{};
+    for (final path in filePaths) {
+      final h = await computeFileSha256(path);
+      if (h != null && seen.add(h)) {
+        hashes.add(h);
+      }
+    }
+    return hashes;
+  }
+
+  /// 收集已有非删除记录中的原图 SHA-256 集合（优先读取缓存哈希，旧记录回算现存文件）
+  static Future<Set<String>> collectArchivedPhotoHashes(
+    List<HealthRecord> records, {
+    Set<String> ignoreRecordIds = const {},
+  }) async {
+    final hashes = <String>{};
+    for (final r in records) {
+      if (r.isDeleted || ignoreRecordIds.contains(r.id)) continue;
+      final stored = r.photoHashes;
+      if (stored.isNotEmpty) {
+        hashes.addAll(stored);
+      } else {
+        for (final path in r.photoPaths) {
+          final h = await computeFileSha256(path);
+          if (h != null) hashes.add(h);
+        }
+      }
+    }
+    return hashes;
   }
 }

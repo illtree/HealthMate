@@ -12,6 +12,7 @@ import '../../core/models/health_record.dart';
 import '../../core/services/ai_export_formatter.dart';
 import '../../core/services/ai_vision_service.dart';
 import '../../core/services/external_share_service.dart';
+import '../../core/services/medical_text_extractor.dart';
 import '../../core/services/privacy_scrubber.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
 
@@ -42,28 +43,77 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       preferredCameraDevice: CameraDevice.rear,
     );
     if (xFile == null || !mounted) return;
-    _addFiles([File(xFile.path)], append: append);
+    await _addFiles([File(xFile.path)], append: append);
+  }
+
+  Future<void> _retakeActivePhoto() async {
+    final picker = ImagePicker();
+    final xFile = await picker.pickImage(
+      source: ImageSource.camera,
+      preferredCameraDevice: CameraDevice.rear,
+    );
+    if (xFile == null || !mounted) return;
+    setState(() {
+      if (_photos.isEmpty) {
+        _photos.add(File(xFile.path));
+        _activeIndex = 0;
+      } else {
+        final idx = _activeIndex.clamp(0, _photos.length - 1);
+        _photos[idx] = File(xFile.path);
+        _activeIndex = idx;
+      }
+    });
   }
 
   Future<void> _pickFromGallery({required bool append}) async {
     final picker = ImagePicker();
     final xFiles = await picker.pickMultiImage();
     if (xFiles.isEmpty || !mounted) return;
-    _addFiles(
+    await _addFiles(
       xFiles.map((x) => File(x.path)).toList(growable: false),
       append: append,
     );
   }
 
-  void _addFiles(List<File> files, {required bool append}) {
+  Future<void> _addFiles(List<File> files, {required bool append}) async {
     if (files.isEmpty) return;
+    final seenHashes = <String>{};
+    if (append) {
+      for (final existing in _photos) {
+        final h = await PrivacyScrubber.computeFileSha256(existing.path);
+        if (h != null) seenHashes.add(h);
+      }
+    }
+    final uniqueFiles = <File>[];
+    var skipped = 0;
+    for (final f in files) {
+      final h = await PrivacyScrubber.computeFileSha256(f.path);
+      if (h != null && !seenHashes.add(h)) {
+        skipped++;
+        continue;
+      }
+      uniqueFiles.add(f);
+    }
+    if (!mounted) return;
+    if (skipped > 0) {
+      final s = ref.read(appStringsProvider);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(s.isEnglish
+              ? 'Skipped $skipped duplicate photo(s) already in queue'
+              : '已自动跳过 $skipped 张重复选取的相同照片'),
+        ),
+      );
+    }
+    if (uniqueFiles.isEmpty) return;
+
     setState(() {
       if (!append) {
         _photos.clear();
         _activeIndex = 0;
       }
       final start = _photos.length;
-      _photos.addAll(files);
+      _photos.addAll(uniqueFiles);
       _activeIndex = append ? start : 0;
     });
     if (_pageController.hasClients) {
@@ -110,23 +160,105 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     }
   }
 
-  Future<List<String>> _savePermanentPhotos() async {
+  Future<List<File>?> _filterArchivedDuplicatePhotos(
+    String profileId,
+    AppStrings s,
+  ) async {
+    final dao = ref.read(recordDaoProvider);
+    final existingRecords = await dao.exportAll(profileId);
+    final archivedHashes = await PrivacyScrubber.collectArchivedPhotoHashes(
+      existingRecords,
+    );
+    if (archivedHashes.isEmpty) return List<File>.from(_photos);
+
+    final dupIndices = <int>[];
+    for (var i = 0; i < _photos.length; i++) {
+      final h = await PrivacyScrubber.computeFileSha256(_photos[i].path);
+      if (h != null && archivedHashes.contains(h)) {
+        dupIndices.add(i);
+      }
+    }
+    if (dupIndices.isEmpty || !mounted) return List<File>.from(_photos);
+
+    final allDup = dupIndices.length == _photos.length;
+    final labels = dupIndices.map((i) => 'P$i').join('、');
+    final remain = _photos.length - dupIndices.length;
+
+    final skipDupPhotos = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          s.isEnglish
+              ? 'Photo(s) Already Archived (${dupIndices.length})'
+              : '发现 ${dupIndices.length} 张原图此前已入库',
+        ),
+        content: Text(
+          allDup
+              ? (s.isEnglish
+                  ? 'All selected photos are identical to existing records. Skipping AI recognition saves API tokens and avoids duplicate reports.'
+                  : '这 ${_photos.length} 张照片原图与档案中已收录的记录完全一致，无需再次发给 AI 识别，直接取消可节省额度并避免重复。')
+              : (s.isEnglish
+                  ? 'Photos $labels match existing records. Skip them and analyze only the remaining $remain new photo(s) to save AI tokens?'
+                  : '照片 $labels 的原图此前已录入档案，跳过它们、仅识别其余 $remain 张新图可节省 AI 额度。'),
+          style: const TextStyle(fontSize: 15, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.isEnglish ? 'Analyze Anyway' : '仍然全部识别'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1A7A6E),
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 40),
+            ),
+            child: Text(
+              allDup
+                  ? (s.isEnglish ? 'Cancel (Save Tokens)' : '跳过（不调用 AI）')
+                  : (s.isEnglish ? 'Analyze $remain New' : '仅识别 $remain 张新图'),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (skipDupPhotos == false) {
+      return List<File>.from(_photos);
+    }
+    if (allDup) return null;
+
+    final dupSet = dupIndices.toSet();
+    return [
+      for (var i = 0; i < _photos.length; i++)
+        if (!dupSet.contains(i)) _photos[i],
+    ];
+  }
+
+  Future<({List<String> paths, List<String> hashes})> _savePermanentPhotos(
+    List<File> sourcePhotos,
+  ) async {
     final appDir = await getApplicationDocumentsDirectory();
     final imgDir = Directory(p.join(appDir.path, 'photos'));
     if (!await imgDir.exists()) await imgDir.create(recursive: true);
     final ts = DateTime.now().millisecondsSinceEpoch;
     final out = <String>[];
-    for (var i = 0; i < _photos.length; i++) {
+    final hashes = <String>[];
+    for (var i = 0; i < sourcePhotos.length; i++) {
+      final bytes = await sourcePhotos[i].readAsBytes();
+      hashes.add(PrivacyScrubber.computeBytesSha256(bytes));
       final dest = File(p.join(imgDir.path, 'photo_${ts}_$i.jpg'));
-      await _photos[i].copy(dest.path);
+      await dest.writeAsBytes(bytes, flush: true);
       out.add(dest.path);
     }
-    return out;
+    return (paths: out, hashes: hashes);
   }
 
   Future<String> _saveAsPendingRecord(
     String profileId,
     List<String> savedPaths,
+    List<String> savedHashes,
     AppStrings s,
   ) async {
     final dao = ref.read(recordDaoProvider);
@@ -141,6 +273,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       structured: {
         if (savedPaths.length > 1)
           HealthRecord.kStructuredPhotoPathsKey: savedPaths,
+        if (savedHashes.isNotEmpty)
+          HealthRecord.kStructuredPhotoHashesKey: savedHashes,
         HealthRecord.kStructuredPendingAiKey: true,
       },
     );
@@ -155,16 +289,39 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     final profileId = await ensureActiveProfileId(context, ref);
     if (profileId == null || !mounted) return;
 
+    await ref.read(aiConfigProvider.notifier).ensureLoaded();
+    if (!mounted) return;
     final s = ref.read(appStringsProvider);
     final aiConfig = ref.read(aiConfigProvider);
 
     setState(() => _isWorking = true);
     try {
-      final savedPaths = await _savePermanentPhotos();
+      final filteredPhotos = await _filterArchivedDuplicatePhotos(profileId, s);
+      if (filteredPhotos == null || filteredPhotos.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(s.isEnglish
+                  ? 'Skipped duplicate photo upload (AI tokens saved)'
+                  : '已跳过重复原图，未消耗 AI 额度'),
+            ),
+          );
+          Navigator.of(context).pop();
+        }
+        return;
+      }
+
+      final saved = await _savePermanentPhotos(filteredPhotos);
       if (aiConfig.isConfigured) {
-        await _runBuiltInAiFlow(profileId, savedPaths, aiConfig, s);
+        await _runBuiltInAiFlow(
+          profileId,
+          saved.paths,
+          saved.hashes,
+          aiConfig,
+          s,
+        );
       } else {
-        await _runExternalAiFlow(profileId, savedPaths, s);
+        await _runExternalAiFlow(profileId, saved.paths, saved.hashes, s);
       }
     } catch (e) {
       if (mounted) {
@@ -188,8 +345,13 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
     setState(() => _isWorking = true);
     try {
-      final savedPaths = await _savePermanentPhotos();
-      await _runExternalAiFlow(profileId, savedPaths, s);
+      final filteredPhotos = await _filterArchivedDuplicatePhotos(profileId, s);
+      if (filteredPhotos == null || filteredPhotos.isEmpty) {
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+      final saved = await _savePermanentPhotos(filteredPhotos);
+      await _runExternalAiFlow(profileId, saved.paths, saved.hashes, s);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -207,20 +369,29 @@ class _CapturePageState extends ConsumerState<CapturePage> {
   Future<void> _runBuiltInAiFlow(
     String profileId,
     List<String> savedPaths,
+    List<String> savedHashes,
     AiConfig aiConfig,
     AppStrings s,
   ) async {
     final profile = ref.read(currentProfileProvider).valueOrNull ??
         await ref.read(profileDaoProvider).getProfileById(profileId);
+    final hashByPath = <String, String>{
+      for (var i = 0; i < savedPaths.length && i < savedHashes.length; i++)
+        savedPaths[i]: savedHashes[i],
+    };
     String? pendingId;
     try {
       final jpegPhotos = <Uint8List>[];
+      final analyzedPaths = <String>[];
       for (var i = 0; i < savedPaths.length; i++) {
         final compressed = await PrivacyScrubber.resizePhotoForAiIsolate(
           savedPaths[i],
-          indexBadge: savedPaths.length > 1 ? i : null,
+          indexBadge: savedPaths.length > 1 ? jpegPhotos.length : null,
         );
-        if (compressed != null) jpegPhotos.add(compressed);
+        if (compressed != null) {
+          jpegPhotos.add(compressed);
+          analyzedPaths.add(savedPaths[i]);
+        }
       }
       if (jpegPhotos.isEmpty) {
         throw Exception(s.isEnglish ? 'Failed to load images' : '图片读取失败');
@@ -234,39 +405,128 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       );
 
       final dao = ref.read(recordDaoProvider);
+      final existingRecords = await dao.exportAll(profileId);
+      final candidates = <({
+        HealthRecord record,
+        String title,
+        HealthRecord? duplicate,
+      })>[];
+
       for (final r in result.reports) {
         final paths = r.photoIndices
-            .where((i) => i >= 0 && i < savedPaths.length)
-            .map((i) => savedPaths[i])
+            .where((i) => i >= 0 && i < analyzedPaths.length)
+            .map((i) => analyzedPaths[i])
             .toList(growable: false);
         final usedPaths = paths.isNotEmpty
             ? paths
-            : (result.reports.length == 1 && savedPaths.isNotEmpty
-                ? <String>[savedPaths.first]
+            : (result.reports.length == 1 && analyzedPaths.isNotEmpty
+                ? <String>[analyzedPaths.first]
                 : <String>[]);
 
         final structured = <String, dynamic>{};
         if (usedPaths.length > 1) {
           structured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
         }
-        if (r.title.trim().isNotEmpty) {
-          structured[HealthRecord.kStructuredCustomTitleKey] = r.title.trim();
+        final usedHashes = usedPaths
+            .map((path) => hashByPath[path])
+            .whereType<String>()
+            .toList(growable: false);
+        if (usedHashes.isNotEmpty) {
+          structured[HealthRecord.kStructuredPhotoHashesKey] = usedHashes;
+        }
+        final title = r.title.trim();
+        if (title.isNotEmpty) {
+          structured[HealthRecord.kStructuredCustomTitleKey] = title;
         }
         final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
           r.content,
           patientName: profile?.name,
+        );
+        final finalContent = scrubbed.isEmpty ? r.content : scrubbed;
+        final eventDate = MedicalTextExtractor.normalizeCapturedRecordDate(
+          parsedDate: r.eventDate,
+          title: title,
+          content: finalContent,
+        );
+        final dup = MedicalTextExtractor.findDuplicateRecord(
+          existingRecords: existingRecords,
+          eventDate: eventDate,
+          type: r.type,
+          title: title,
+          content: finalContent,
         );
 
         final rec = HealthRecord.create(
           profileId: profileId,
           source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
           type: r.type,
-          content: scrubbed.isEmpty ? r.content : scrubbed,
-          eventTime: r.eventDate ?? DateTime.now(),
+          content: finalContent,
+          eventTime: eventDate,
           rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
           structured: structured,
         );
-        await dao.insert(rec);
+        candidates.add((record: rec, title: title, duplicate: dup));
+      }
+
+      var skipDuplicates = false;
+      final dupItems =
+          candidates.where((c) => c.duplicate != null).toList(growable: false);
+      if (dupItems.isNotEmpty && mounted) {
+        final summaryLines = dupItems
+            .take(5)
+            .map((c) {
+              final d = c.record.eventTime;
+              final dStr =
+                  '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+              final label = c.title.isNotEmpty
+                  ? c.title
+                  : c.record.localizedTypeLabel(s.isEnglish);
+              return '• $label ($dStr)';
+            })
+            .join('\n');
+        final choice = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              s.isEnglish
+                  ? 'Duplicate Report(s) Found (${dupItems.length})'
+                  : '发现 ${dupItems.length} 份疑似重复报告',
+            ),
+            content: Text(
+              s.isEnglish
+                  ? 'Your archive already has very similar records on the same date:\n\n$summaryLines\n\nSkip duplicates to avoid saving the same report twice?'
+                  : '记录中已有同日高度相似的内容：\n\n$summaryLines\n\n是否跳过重复项，避免同一份报告重复收录？',
+              style: const TextStyle(fontSize: 15, height: 1.5),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(s.isEnglish ? 'Keep Anyway' : '仍然全部保存'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Skip Duplicates' : '跳过重复项'),
+              ),
+            ],
+          ),
+        );
+        skipDuplicates = choice != false;
+      }
+
+      var savedCount = 0;
+      var skippedCount = 0;
+      for (final item in candidates) {
+        if (skipDuplicates && item.duplicate != null) {
+          skippedCount++;
+          continue;
+        }
+        await dao.insert(item.record);
+        savedCount++;
       }
 
       await ref.read(timelineProvider.notifier).refresh();
@@ -278,21 +538,27 @@ class _CapturePageState extends ConsumerState<CapturePage> {
       );
 
       if (mounted) {
+        final msg = skippedCount > 0
+            ? (s.isEnglish
+                ? 'Saved $savedCount new record(s), skipped $skippedCount duplicate(s)'
+                : '已保存 $savedCount 条新记录，跳过 $skippedCount 条重复报告')
+            : (s.isEnglish
+                ? 'AI organized $savedCount record(s)'
+                : 'AI 已自动识别并整理为 $savedCount 条记录');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(s.isEnglish
-                ? 'AI organized ${result.reports.length} record(s)'
-                : 'AI 已自动识别并整理为 ${result.reports.length} 条记录'),
+            content: Text(msg),
             backgroundColor: const Color(0xFF1A7A6E),
           ),
         );
-        if (mergedSuggestions.isNotEmpty && profile != null) {
+        if (savedCount > 0 && mergedSuggestions.isNotEmpty && profile != null) {
           await _promptApplySuggestions(profile, mergedSuggestions, s);
         }
         if (mounted) Navigator.of(context).pop();
       }
     } catch (e) {
-      pendingId = await _saveAsPendingRecord(profileId, savedPaths, s);
+      pendingId =
+          await _saveAsPendingRecord(profileId, savedPaths, savedHashes, s);
       if (!mounted) return;
       final useExternal = await showDialog<bool>(
         context: context,
@@ -330,6 +596,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
         await _runExternalAiFlow(
           profileId,
           savedPaths,
+          savedHashes,
           s,
           existingPendingId: pendingId,
         );
@@ -342,13 +609,14 @@ class _CapturePageState extends ConsumerState<CapturePage> {
   Future<void> _runExternalAiFlow(
     String profileId,
     List<String> savedPaths,
+    List<String> savedHashes,
     AppStrings s, {
     String? existingPendingId,
   }) async {
     final profile = ref.read(currentProfileProvider).valueOrNull ??
         await ref.read(profileDaoProvider).getProfileById(profileId);
     final pendingId = existingPendingId ??
-        await _saveAsPendingRecord(profileId, savedPaths, s);
+        await _saveAsPendingRecord(profileId, savedPaths, savedHashes, s);
     ref.read(lastExternalShareBatchProvider.notifier).state = PendingShareBatch(
       profileId: profileId,
       pendingRecordIds: [pendingId],
@@ -467,8 +735,8 @@ class _CapturePageState extends ConsumerState<CapturePage> {
 
     setState(() => _isWorking = true);
     try {
-      final savedPaths = await _savePermanentPhotos();
-      await _saveAsPendingRecord(profileId, savedPaths, s);
+      final saved = await _savePermanentPhotos(_photos);
+      await _saveAsPendingRecord(profileId, saved.paths, saved.hashes, s);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -839,12 +1107,11 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
-                              onPressed: _isWorking
-                                  ? null
-                                  : () => _pickFromCamera(append: true),
-                              icon: const Icon(Icons.add_a_photo_outlined),
+                              onPressed:
+                                  _isWorking ? null : _retakeActivePhoto,
+                              icon: const Icon(Icons.replay_outlined),
                               label: Text(
-                                s.isEnglish ? 'Camera +' : '再拍一张',
+                                s.isEnglish ? 'Retake' : '重拍',
                               ),
                             ),
                           ),
@@ -853,12 +1120,10 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                             child: OutlinedButton.icon(
                               onPressed: _isWorking
                                   ? null
-                                  : () => _pickFromGallery(append: true),
-                              icon: const Icon(
-                                Icons.add_photo_alternate_outlined,
-                              ),
+                                  : () => _pickFromCamera(append: true),
+                              icon: const Icon(Icons.add_a_photo_outlined),
                               label: Text(
-                                s.isEnglish ? 'Gallery +' : '相册加图',
+                                s.isEnglish ? 'Next Photo' : '拍下一张',
                               ),
                             ),
                           ),

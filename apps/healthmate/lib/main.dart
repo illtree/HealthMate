@@ -73,6 +73,16 @@ class _MainShellState extends ConsumerState<MainShell> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      ref.read(aiConfigProvider.notifier).ensureLoaded();
+      ref.read(skipExternalAiGuideProvider);
+      ref.read(languageProvider);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStringsProvider);
 

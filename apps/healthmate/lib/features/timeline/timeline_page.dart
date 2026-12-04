@@ -172,12 +172,16 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     setState(() => _isBatchOrganizing = true);
     try {
       final jpegPhotos = <Uint8List>[];
+      final analyzedPaths = <String>[];
       for (var i = 0; i < photoPaths.length; i++) {
         final bytes = await PrivacyScrubber.resizePhotoForAiIsolate(
           photoPaths[i],
-          indexBadge: photoPaths.length > 1 ? i : null,
+          indexBadge: photoPaths.length > 1 ? jpegPhotos.length : null,
         );
-        if (bytes != null) jpegPhotos.add(bytes);
+        if (bytes != null) {
+          jpegPhotos.add(bytes);
+          analyzedPaths.add(photoPaths[i]);
+        }
       }
       if (jpegPhotos.isEmpty) {
         throw Exception(s.isEnglish ? 'No readable photos' : '未能读取照片');
@@ -192,41 +196,133 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
       );
 
       final dao = ref.read(recordDaoProvider);
-      for (final rec in pendingRecords) {
-        await dao.softDelete(rec.id);
-      }
+      final ignoreIds = pendingRecords.map((e) => e.id).toSet();
+      final existingRecords = await dao.exportAll(profileId);
+      final candidates = <({
+        HealthRecord record,
+        String title,
+        HealthRecord? duplicate,
+      })>[];
+
       for (final r in result.reports) {
         final paths = r.photoIndices
-            .where((i) => i >= 0 && i < photoPaths.length)
-            .map((i) => photoPaths[i])
+            .where((i) => i >= 0 && i < analyzedPaths.length)
+            .map((i) => analyzedPaths[i])
             .toList(growable: false);
         final usedPaths = paths.isNotEmpty
             ? paths
-            : (result.reports.length == 1 && photoPaths.isNotEmpty
-                ? <String>[photoPaths.first]
+            : (result.reports.length == 1 && analyzedPaths.isNotEmpty
+                ? <String>[analyzedPaths.first]
                 : <String>[]);
 
         final structured = <String, dynamic>{};
         if (usedPaths.length > 1) {
           structured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
         }
-        if (r.title.trim().isNotEmpty) {
-          structured[HealthRecord.kStructuredCustomTitleKey] = r.title.trim();
+        final usedHashes = await PrivacyScrubber.computeFilesSha256(usedPaths);
+        if (usedHashes.isNotEmpty) {
+          structured[HealthRecord.kStructuredPhotoHashesKey] = usedHashes;
+        }
+        final title = r.title.trim();
+        if (title.isNotEmpty) {
+          structured[HealthRecord.kStructuredCustomTitleKey] = title;
         }
         final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
           r.content,
           patientName: profile?.name,
         );
-
-        await dao.insert(HealthRecord.create(
-          profileId: profileId,
-          source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
+        final finalContent = scrubbed.isEmpty ? r.content : scrubbed;
+        final eventDate = MedicalTextExtractor.normalizeCapturedRecordDate(
+          parsedDate: r.eventDate,
+          title: title,
+          content: finalContent,
+        );
+        final dup = MedicalTextExtractor.findDuplicateRecord(
+          existingRecords: existingRecords,
+          eventDate: eventDate,
           type: r.type,
-          content: scrubbed.isEmpty ? r.content : scrubbed,
-          eventTime: r.eventDate ?? DateTime.now(),
-          rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
-          structured: structured,
+          title: title,
+          content: finalContent,
+          ignoreRecordIds: ignoreIds,
+        );
+
+        candidates.add((
+          record: HealthRecord.create(
+            profileId: profileId,
+            source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
+            type: r.type,
+            content: finalContent,
+            eventTime: eventDate,
+            rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
+            structured: structured,
+          ),
+          title: title,
+          duplicate: dup,
         ));
+      }
+
+      var skipDuplicates = false;
+      final dupItems =
+          candidates.where((c) => c.duplicate != null).toList(growable: false);
+      if (dupItems.isNotEmpty && mounted) {
+        final summaryLines = dupItems
+            .take(5)
+            .map((c) {
+              final d = c.record.eventTime;
+              final dStr =
+                  '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+              final label = c.title.isNotEmpty
+                  ? c.title
+                  : c.record.localizedTypeLabel(s.isEnglish);
+              return '• $label ($dStr)';
+            })
+            .join('\n');
+        final choice = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              s.isEnglish
+                  ? 'Duplicate Report(s) Found (${dupItems.length})'
+                  : '发现 ${dupItems.length} 份疑似重复报告',
+            ),
+            content: Text(
+              s.isEnglish
+                  ? 'Your archive already has very similar records on the same date:\n\n$summaryLines\n\nSkip duplicates to avoid saving the same report twice?'
+                  : '记录中已有同日高度相似的内容：\n\n$summaryLines\n\n是否跳过重复项，避免同一份报告重复收录？',
+              style: const TextStyle(fontSize: 15, height: 1.5),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(s.isEnglish ? 'Keep Anyway' : '仍然全部保存'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Skip Duplicates' : '跳过重复项'),
+              ),
+            ],
+          ),
+        );
+        skipDuplicates = choice != false;
+      }
+
+      for (final rec in pendingRecords) {
+        await dao.softDelete(rec.id);
+      }
+      var savedCount = 0;
+      var skippedCount = 0;
+      for (final item in candidates) {
+        if (skipDuplicates && item.duplicate != null) {
+          skippedCount++;
+          continue;
+        }
+        await dao.insert(item.record);
+        savedCount++;
       }
 
       await ref.read(timelineProvider.notifier).refresh();
@@ -236,15 +332,20 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
         visionReports: result.reports,
       );
       if (mounted) {
+        final msg = skippedCount > 0
+            ? (s.isEnglish
+                ? 'Saved $savedCount record(s), skipped $skippedCount duplicate(s)'
+                : '已完成整理：新增 $savedCount 条，跳过 $skippedCount 条重复报告')
+            : (s.isEnglish
+                ? 'AI organized $savedCount record(s)'
+                : 'AI 已完成补全，生成 $savedCount 条记录');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(s.isEnglish
-                ? 'AI organized ${result.reports.length} record(s)'
-                : 'AI 已完成补全，生成 ${result.reports.length} 条记录'),
+            content: Text(msg),
             backgroundColor: const Color(0xFF1A7A6E),
           ),
         );
-        if (mergedSuggestions.isNotEmpty && profile != null) {
+        if (savedCount > 0 && mergedSuggestions.isNotEmpty && profile != null) {
           await _promptApplySuggestions(profile, mergedSuggestions, s);
         }
       }
@@ -533,18 +634,14 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
       );
 
       final dao = ref.read(recordDaoProvider);
-      if (targetPendingRecords.isNotEmpty) {
-        for (final rec in targetPendingRecords) {
-          await dao.softDelete(rec.id);
-        }
-      }
-      if (useLastBatch) {
-        ref.read(lastExternalShareBatchProvider.notifier).state = null;
-      }
-
+      final ignoreIds = targetPendingRecords.map((r) => r.id).toSet();
       final existingRecords = await dao.exportAll(profileId);
       final coveredIndices = <int>{};
-      var insertedReports = 0;
+      final candidates = <({
+        HealthRecord record,
+        String title,
+        HealthRecord? duplicate,
+      })>[];
 
       for (final item in normalizedReports) {
         final validIdx = item.photoIndices
@@ -569,9 +666,13 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
         if (usedPaths.length > 1) {
           structured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
         }
-        if (item.title.trim().isNotEmpty) {
-          structured[HealthRecord.kStructuredCustomTitleKey] =
-              item.title.trim();
+        final usedHashes = await PrivacyScrubber.computeFilesSha256(usedPaths);
+        if (usedHashes.isNotEmpty) {
+          structured[HealthRecord.kStructuredPhotoHashesKey] = usedHashes;
+        }
+        final title = item.title.trim();
+        if (title.isNotEmpty) {
+          structured[HealthRecord.kStructuredCustomTitleKey] = title;
         }
         final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
           item.correctedContent,
@@ -579,27 +680,109 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
         );
         final finalContent =
             scrubbed.isEmpty ? item.correctedContent : scrubbed;
-        final targetDate = item.parsedDate ?? DateTime.now();
+        final targetDate = MedicalTextExtractor.normalizeCapturedRecordDate(
+          parsedDate: item.parsedDate,
+          title: title,
+          content: finalContent,
+        );
+        final recType = item.type ??
+            MedicalTextExtractor.inferRecordType(item.correctedContent);
         final normContent = AiExportFormatter.normalizeForDedup(finalContent);
-        final isDuplicate = existingRecords.any((e) =>
+        final exactDup = existingRecords.where((e) =>
+            !ignoreIds.contains(e.id) &&
+            !e.isDeleted &&
+            !e.isPendingAi &&
             e.eventTime.year == targetDate.year &&
             e.eventTime.month == targetDate.month &&
             e.eventTime.day == targetDate.day &&
             AiExportFormatter.normalizeForDedup(e.content) == normContent);
-        if (isDuplicate) continue;
+        if (exactDup.isNotEmpty) continue;
+
+        final fuzzyDup = MedicalTextExtractor.findDuplicateRecord(
+          existingRecords: existingRecords,
+          eventDate: targetDate,
+          type: recType,
+          title: title,
+          content: finalContent,
+          ignoreRecordIds: ignoreIds,
+        );
 
         final rec = HealthRecord.create(
           profileId: profileId,
           source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
-          type: item.type ??
-              MedicalTextExtractor.inferRecordType(item.correctedContent),
+          type: recType,
           content: finalContent,
           eventTime: targetDate,
           rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
           structured: structured,
         );
-        await dao.insert(rec);
-        existingRecords.add(rec);
+        candidates.add((record: rec, title: title, duplicate: fuzzyDup));
+      }
+
+      var skipDuplicates = false;
+      final dupItems =
+          candidates.where((c) => c.duplicate != null).toList(growable: false);
+      if (dupItems.isNotEmpty && mounted) {
+        final summaryLines = dupItems
+            .take(5)
+            .map((c) {
+              final d = c.record.eventTime;
+              final dStr =
+                  '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+              final label = c.title.isNotEmpty
+                  ? c.title
+                  : c.record.localizedTypeLabel(s.isEnglish);
+              return '• $label ($dStr)';
+            })
+            .join('\n');
+        final choice = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              s.isEnglish
+                  ? 'Duplicate Report(s) Found (${dupItems.length})'
+                  : '发现 ${dupItems.length} 份疑似重复报告',
+            ),
+            content: Text(
+              s.isEnglish
+                  ? 'Your archive already has very similar records on the same date:\n\n$summaryLines\n\nSkip duplicates to avoid saving the same report twice?'
+                  : '记录中已有同日高度相似的内容：\n\n$summaryLines\n\n是否跳过重复项，避免同一份报告重复收录？',
+              style: const TextStyle(fontSize: 15, height: 1.5),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(s.isEnglish ? 'Keep Anyway' : '仍然全部保存'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1A7A6E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 40),
+                ),
+                child: Text(s.isEnglish ? 'Skip Duplicates' : '跳过重复项'),
+              ),
+            ],
+          ),
+        );
+        skipDuplicates = choice != false;
+      }
+
+      if (targetPendingRecords.isNotEmpty) {
+        for (final rec in targetPendingRecords) {
+          await dao.softDelete(rec.id);
+        }
+      }
+      if (useLastBatch) {
+        ref.read(lastExternalShareBatchProvider.notifier).state = null;
+      }
+
+      var insertedReports = 0;
+      for (final item in candidates) {
+        if (skipDuplicates && item.duplicate != null) continue;
+        await dao.insert(item.record);
+        existingRecords.add(item.record);
         insertedReports++;
       }
 
@@ -611,6 +794,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
         }
       }
       if (uncoveredPaths.isNotEmpty) {
+        final uncoveredHashes =
+            await PrivacyScrubber.computeFilesSha256(uncoveredPaths);
         await dao.insert(HealthRecord.create(
           profileId: profileId,
           source: RecordSource.photo,
@@ -622,6 +807,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
           structured: {
             if (uncoveredPaths.length > 1)
               HealthRecord.kStructuredPhotoPathsKey: uncoveredPaths,
+            if (uncoveredHashes.isNotEmpty)
+              HealthRecord.kStructuredPhotoHashesKey: uncoveredHashes,
             HealthRecord.kStructuredCustomTitleKey:
                 s.isEnglish ? 'Additional Photo' : '补充照片',
           },

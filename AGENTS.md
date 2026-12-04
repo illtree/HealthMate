@@ -51,7 +51,26 @@
 
 ---
 
-## 四、本地验证门禁与 Git Hygiene
+## 四、防反复 Bug 工程流程与模拟测试门禁
+
+1. **双引擎同权同步（Dual-Engine Parity）**：
+   - 任何涉及日期纠偏（`normalizeCapturedRecordDate`）、多图编号角标（`prepareIndexedShareFilesIsolate`）、重复报告拦截（`findDuplicateRecord`）、隐私脱敏（`stripIrrelevantReportFields`）及档案建议同步的改动，必须同步检查并覆盖「内置 AI 直连（`capture_page.dart` / `timeline_page._batchOrganizePendingWithApi`）」与「外部 AI 剪贴板导入（`timeline_page._importFromClipboard`）」两条路径，严禁只修一边。
+2. **跨文件 Dart 静态自检前置（`npm test` 门禁）**：
+   - Web 工作台生成 `update_healthmate.ps1` 前，必须由 `scripts/verifyPatch.ts` 对全部 `.dart` 文件执行跨文件 `import` 校验（覆盖 `MedicalTextExtractor`、`PrivacyScrubber`、`AiVisionService`、`AiExportFormatter`、`ExternalShareService`、`FamilyShareService`、`providers` 与路由页面）、跨文件命名参数契约校验、`()`/`{}` 括号平衡与 JS 模板 `$` 转义扫描，拦截缺失引用等低级编译错误。
+3. **多图物理编号与批次隔离**：
+   - 多图发送必须生成带 `P0..Pn` 左上角角标的临时压缩副本（不改动相册原图），并在内置 API 中逐张插入 `[Photo index X / PX]` 标签；外部 AI 分享绑定 `lastExternalShareBatchProvider` 防止历史待整理图串号，解析侧自动兼容 `1..N` 起始偏移。
+4. **家用仪器时钟纠偏、全球防未来日期与全入口去重**：
+   - 提示词必须注入当日真实日期，并对家用血压计/血糖仪等设备屏幕读数自动纠正过时年份（不影响历史医院纸质报告），同时拦截误设的未来日期（`> 参考日 + 1 天`）避免置顶霸占时间线；
+   - **识图前 SHA-256 零消耗拦重**：在 `CapturePage` 队列添加与发起 AI 识别前，计算原图 SHA-256 并比对 `photo_hashes`，对完全相同的已入库原图直接提示取消，省掉无谓 API Token 与时间；
+   - 识别回写与 `FamilyShareService` 档案包合并均结合同日标题与临床数值指纹自动跳过重复报告（同时放行同日多次测量的不同数值）。
+5. **配置双写持久化与冷启动状态校验**：
+   - API Key、语言、当前档案与引导偏好通过可注入 `AppPrefsStore` 同时双写到本地 SQLCipher 加密库 `app_preferences` 表与 `FlutterSecureStorage`（开启 `encryptedSharedPreferences`），并在启动及编辑前 `ensureLoaded()`，杜绝 Android 重启后配置丢失。
+6. **端到端场景与状态层模拟测试（`test/unit/end_to_end_simulation_test.dart`）**：
+   - 每次发布构建前必须通过全套单元测试 + 6 项核心场景/状态模拟测试（覆盖 6 页混拍乱序、家用设备时钟滞后、跨次重复扫码、药物误判过敏与 Key 隔离、SHA-256 零消耗拦重+防未来日期、冷启动容器重启 Key 保活）。
+
+---
+
+## 五、本地验证门禁与 Git Hygiene
 
 1. **交付前四步全绿缺一不可（在 `D:\healthy\apps\healthmate` 执行）**：
    - `flutter pub get`

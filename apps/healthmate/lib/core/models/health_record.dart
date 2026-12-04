@@ -24,6 +24,7 @@ enum RecordType {
 /// 核心健康记录 - 所有记录的统一数据模型
 class HealthRecord {
   static const String kStructuredPhotoPathsKey = 'photo_paths';
+  static const String kStructuredPhotoHashesKey = 'photo_hashes';
   static const String kStructuredCustomTitleKey = 'custom_title';
   static const String kStructuredDocIdsKey = 'doc_ids';
   static const String kStructuredPageNumKey = 'page_num';
@@ -110,6 +111,18 @@ class HealthRecord {
   }
 
   int get photoCount => photoPaths.length;
+
+  /// 已记录的原图 SHA-256 哈希集合（用于识图前跳过完全相同的原图以节省 AI Token）
+  List<String> get photoHashes {
+    final raw = structured[kStructuredPhotoHashesKey];
+    if (raw is List) {
+      return raw
+          .map((e) => e?.toString().trim().toLowerCase() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+    return const [];
+  }
 
   String? get customTitle {
     final title = structured[kStructuredCustomTitleKey]?.toString().trim();

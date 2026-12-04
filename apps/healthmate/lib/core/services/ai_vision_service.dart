@@ -467,7 +467,11 @@ class AiVisionService {
     required List<Uint8List> jpegPhotos,
     String? patientName,
     bool isEnglish = false,
+    DateTime? referenceDate,
   }) async {
+    final now = referenceDate ?? DateTime.now();
+    final todayStr =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final cleanName = patientName?.trim() ?? '';
     final indexRuleEn = jpegPhotos.length > 1
         ? 'Each attached photo is labeled with an index tag (Photo index 0..${jpegPhotos.length - 1} / corner badge P0..P${jpegPhotos.length - 1}). "photo_indices" MUST strictly match those exact 0-based P numbers from the photos (never start at 1). '
@@ -476,14 +480,16 @@ class AiVisionService {
         ? '每张照片前都附带编号（Photo index 0..${jpegPhotos.length - 1}）且左上角印有 P0..P${jpegPhotos.length - 1} 角标，photo_indices 中的数字必须严格填写对应照片上的 0 起始 P 编号（切勿从 1 开始或错位）。'
         : '';
     final systemInstruction = isEnglish
-        ? 'You are a medical records organizer. Analyze all attached photos (0-indexed from 0 to ${jpegPhotos.length - 1}). $indexRuleEn'
+        ? 'You are a medical records organizer. Today is $todayStr. Analyze all attached photos (0-indexed from 0 to ${jpegPhotos.length - 1}). $indexRuleEn'
             'Split distinct medical documents into separate items in "reports" and order multi-page photos of the same document in "photo_indices". '
             'Extract YYYY-MM-DD date, type ("report" | "medicalNote" | "prescription" | "other"), concise title, and privacy-scrubbed clinical content (remove patient name${cleanName.isNotEmpty ? " ($cleanName)" : ""}, phone, address, ID numbers, and hospital ads/headers). '
+            'Date rule: Use the printed date for formal hospital reports/prescriptions; however, for photos of home device screens (BP monitor, glucometer, thermometer, oximeter) or documents showing only MM-DD without a year, device clocks are often uncalibrated or outdated—ALWAYS use today ($todayStr) as "date". '
             'Also extract any explicitly confirmed allergies, chronic conditions/diagnoses (exclude negated/suspected/family history), and current prescribed medications into "profile_suggestions" (leave [] if none). '
             'Return STRICT JSON only: {"reports":[{"date":"YYYY-MM-DD","type":"report","title":"...","photo_indices":[0],"content":"..."}],"profile_suggestions":{"allergies":[],"conditions":[],"medications":[]}}.'
-        : '你是专业的个人病历整理助手。请查看全部附带照片（按 0 到 ${jpegPhotos.length - 1} 编号）。$indexRuleZh'
+        : '你是专业的个人病历整理助手。今天是 $todayStr。请查看全部附带照片（按 0 到 ${jpegPhotos.length - 1} 编号）。$indexRuleZh'
             '1) 若照片属于不同日期或不同项目，请拆分成多条 reports；若同一份报告有正反面或多页，请在 photo_indices 中按第1页、第2页顺序合并排列。'
-            '2) 准确提取报告产生日期 (YYYY-MM-DD)、类型 ("report"|"medicalNote"|"prescription"|"other")、简明标题，以及剔除患者姓名${cleanName.isNotEmpty ? "（$cleanName）" : ""}、电话、住址、卡号与医院广告页脚后的干净正文。'
+            '2) 准确提取日期 (YYYY-MM-DD)、类型 ("report"|"medicalNote"|"prescription"|"other")、简明标题，以及剔除患者姓名${cleanName.isNotEmpty ? "（$cleanName）" : ""}、电话、住址、卡号与医院广告页脚后的干净正文。'
+            '日期注意：若是医院纸质报告/处方且明确印有完整年月日，以纸面日期为准；若是家用仪器屏幕照片（血压计、血糖仪、体温计、血氧仪等）或只显示“月-日”缺少清晰年份的记录，仪器内部年份常未校准，请一律按今天（$todayStr）填写 date！'
             '3) 若病历或处方中明确出现过敏史、确诊慢性病/诊断（排除否认/待排/家族史）及当前医嘱用药，请务必提取填入 profile_suggestions（allergies、conditions、medications），没有则留空 []。'
             '4) 仅输出纯 JSON，格式如下：{"reports":[{"date":"YYYY-MM-DD","type":"report","title":"...","photo_indices":[0],"content":"..."}],"profile_suggestions":{"allergies":[],"conditions":[],"medications":[]}}。';
 

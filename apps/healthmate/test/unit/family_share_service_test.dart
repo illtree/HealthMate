@@ -106,4 +106,48 @@ void main() {
     expect(merged.conditions.first.notes, equals('new'));
     expect(merged.currentMedications.first.name, equals('Metformin'));
   });
+
+  test('analyzeMergeDiff catches semantically duplicate same-day lab reports', () {
+    final existing = HealthRecord.create(
+      profileId: 'local-1',
+      source: RecordSource.photo,
+      type: RecordType.report,
+      eventTime: DateTime(2026, 10, 26, 9, 0),
+      content: '凝血酶原时间活动度84%；PT 13.4s；INR 1.12；FIB 3.21 g/L',
+      structured: const {HealthRecord.kStructuredCustomTitleKey: '凝血检验报告单'},
+    );
+    final incomingBundle = SharedProfileBundle(
+      schemaVersion: 1,
+      exportedAt: DateTime(2026, 12, 4),
+      profile: HealthProfile(
+        id: 'inc-1',
+        name: 'Dad',
+        createdAt: DateTime(2026, 10, 1),
+        updatedAt: DateTime(2026, 12, 4),
+      ),
+      records: [
+        SharedRecordItem(
+          eventTime: DateTime(2026, 10, 26, 14, 20),
+          uploadTime: DateTime(2026, 10, 26, 14, 20),
+          source: RecordSource.photo,
+          type: RecordType.report,
+          content: '凝血酶原活动度 84%，PT 13.4s，INR 1.12，纤维蛋白原 3.21g/L',
+          structured: const {HealthRecord.kStructuredCustomTitleKey: '凝血检验报告'},
+        ),
+      ],
+    );
+
+    final diff = FamilyShareService.analyzeMergeDiff(
+      local: HealthProfile(
+        id: 'local-1',
+        name: 'Dad',
+        createdAt: DateTime(2026, 10, 1),
+        updatedAt: DateTime(2026, 12, 4),
+      ),
+      existingRecords: [existing],
+      bundle: incomingBundle,
+    );
+    expect(diff.newRecordsCount, equals(0));
+    expect(diff.duplicateRecordsCount, equals(1));
+  });
 }

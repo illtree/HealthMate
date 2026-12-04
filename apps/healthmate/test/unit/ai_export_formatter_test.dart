@@ -193,4 +193,13 @@ WBC 12.1 ↑
     expect(normalized[1].photoIndices, equals([1, 2, 3]));
     expect(normalized[2].photoIndices, equals([4, 5]));
   });
+
+  test('buildBatchCapturePrompt embeds real reference date for monitor screens', () {
+    final prompt = AiExportFormatter.buildBatchCapturePrompt(
+      photoCount: 2,
+      referenceDate: DateTime(2026, 12, 4),
+    );
+    expect(prompt, contains('2026-12-04'));
+    expect(prompt, contains('血压计'));
+  });
 }

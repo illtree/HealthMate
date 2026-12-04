@@ -56,7 +56,16 @@ class SettingsPage extends ConsumerWidget {
                     : (s.isEnglish
                         ? 'Not configured (using free External AI workflow)'
                         : '未配置（当前使用免费的“发送到外部 AI”模式）'),
-                onTap: () => _showAiConfigSheet(context, ref, aiConfig, s),
+                onTap: () async {
+                  await ref.read(aiConfigProvider.notifier).ensureLoaded();
+                  if (!context.mounted) return;
+                  await _showAiConfigSheet(
+                    context,
+                    ref,
+                    ref.read(aiConfigProvider),
+                    s,
+                  );
+                },
               ),
               _Tile(
                 icon: Icons.vpn_key_outlined,
@@ -480,20 +489,29 @@ class SettingsPage extends ConsumerWidget {
                           ),
                           onPressed: () async {
                             final draft = buildDraft();
-                            if (draft.apiKey.isEmpty) {
-                              await ref
-                                  .read(aiConfigProvider.notifier)
-                                  .clearConfig();
-                            } else {
-                              await ref
-                                  .read(aiConfigProvider.notifier)
-                                  .saveConfig(draft);
-                            }
-                            if (ctx.mounted) Navigator.pop(ctx);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(s.saved)),
-                              );
+                            try {
+                              if (draft.apiKey.isEmpty) {
+                                await ref
+                                    .read(aiConfigProvider.notifier)
+                                    .clearConfig();
+                              } else {
+                                await ref
+                                    .read(aiConfigProvider.notifier)
+                                    .saveConfig(draft);
+                              }
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(s.saved)),
+                                );
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setSheetState(() {
+                                  testOk = false;
+                                  testMessage = '${s.saveFailed}: $e';
+                                });
+                              }
                             }
                           },
                           child: Text(s.save),

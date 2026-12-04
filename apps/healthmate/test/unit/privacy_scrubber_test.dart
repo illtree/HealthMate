@@ -75,5 +75,39 @@ void main() {
       expect(cleaned, contains('5.19×10^9/L'));
       expect(cleaned, contains('4.52×10^12/L'));
     });
+
+    test('preserves semicolon- and comma-separated lab values after patient name pair', () {
+      const rawSemi = '患者姓名：张三；白细胞计数5.1910^9/L；中性粒细胞百分比64.3%';
+      final cleanedSemi = PrivacyScrubber.stripIrrelevantReportFields(
+        rawSemi,
+        patientName: '张三',
+      );
+      expect(cleanedSemi.contains('张三'), isFalse);
+      expect(cleanedSemi.contains('患者姓名'), isFalse);
+      expect(cleanedSemi, contains('5.19×10^9/L'));
+      expect(cleanedSemi, contains('64.3%'));
+
+      const rawComma = '患者姓名：张三，WBC 5.19×10^9/L，CRP 12mg/L';
+      final cleanedComma = PrivacyScrubber.stripIrrelevantReportFields(
+        rawComma,
+        patientName: '张三',
+      );
+      expect(cleanedComma, contains('WBC 5.19×10^9/L'));
+      expect(cleanedComma, contains('CRP 12mg/L'));
+    });
+
+    test('computes deterministic SHA-256 bytes hash for duplicate photo interception', () {
+      final bytesA = Uint8List.fromList([10, 20, 30, 40]);
+      final bytesB = Uint8List.fromList([10, 20, 30, 40]);
+      final bytesC = Uint8List.fromList([10, 20, 30, 41]);
+      expect(
+        PrivacyScrubber.computeBytesSha256(bytesA),
+        equals(PrivacyScrubber.computeBytesSha256(bytesB)),
+      );
+      expect(
+        PrivacyScrubber.computeBytesSha256(bytesA),
+        isNot(equals(PrivacyScrubber.computeBytesSha256(bytesC))),
+      );
+    });
   });
 }

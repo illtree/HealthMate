@@ -9,6 +9,7 @@ import '../database/profile_dao.dart';
 import '../database/record_dao.dart';
 import '../models/health_profile.dart';
 import '../models/health_record.dart';
+import 'medical_text_extractor.dart';
 import 'privacy_scrubber.dart';
 
 class SharedRecordItem {
@@ -478,14 +479,46 @@ class FamilyShareService {
     final existingFps = existingRecords
         .map((r) => _buildFingerprint(r.eventTime, r.type, r.content))
         .toSet();
+    final dedupPool = List<HealthRecord>.from(existingRecords);
     var newRecs = 0;
     var dupRecs = 0;
     for (final item in bundle.records) {
-      final fp = _buildFingerprint(item.eventTime, item.type, item.content);
-      if (existingFps.contains(fp)) {
+      final itemTitle = item.structured[HealthRecord.kStructuredCustomTitleKey]
+              ?.toString()
+              .trim() ??
+          '';
+      final normalizedTime = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: item.eventTime,
+        title: itemTitle,
+        content: item.content,
+      );
+      final fp = _buildFingerprint(normalizedTime, item.type, item.content);
+      final rawFp = _buildFingerprint(item.eventTime, item.type, item.content);
+      final isPending =
+          item.structured[HealthRecord.kStructuredPendingAiKey] == true;
+      final semanticDup = isPending
+          ? null
+          : MedicalTextExtractor.findDuplicateRecord(
+              existingRecords: dedupPool,
+              eventDate: normalizedTime,
+              type: item.type,
+              title: itemTitle,
+              content: item.content,
+            );
+      if (existingFps.contains(fp) ||
+          existingFps.contains(rawFp) ||
+          semanticDup != null) {
         dupRecs++;
       } else {
         existingFps.add(fp);
+        dedupPool.add(HealthRecord.create(
+          profileId: local.id,
+          source: item.source,
+          type: item.type,
+          content: item.content,
+          eventTime: normalizedTime,
+          structured: item.structured,
+        ));
         newRecs++;
       }
     }
@@ -661,6 +694,7 @@ class FamilyShareService {
     final String targetProfileId;
     final String targetProfileName;
     final Set<String> existingFps = <String>{};
+    final List<HealthRecord> dedupPool = <HealthRecord>[];
     final bool merged = mergeTarget != null;
 
     if (mergeTarget != null) {
@@ -682,6 +716,7 @@ class FamilyShareService {
       targetProfileName = updated.name;
 
       final existingRecords = await recordDao.exportAll(mergeTarget.id);
+      dedupPool.addAll(existingRecords);
       for (final r in existingRecords) {
         existingFps.add(_buildFingerprint(r.eventTime, r.type, r.content));
       }
@@ -722,17 +757,42 @@ class FamilyShareService {
     final stamp = DateTime.now().millisecondsSinceEpoch;
 
     for (final item in bundle.records) {
-      final fp = _buildFingerprint(item.eventTime, item.type, item.content);
-      if (existingFps.contains(fp)) {
+      final itemTitle = item.structured[HealthRecord.kStructuredCustomTitleKey]
+              ?.toString()
+              .trim() ??
+          '';
+      final normalizedTime = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: item.eventTime,
+        title: itemTitle,
+        content: item.content,
+      );
+      final fp = _buildFingerprint(normalizedTime, item.type, item.content);
+      final rawFp = _buildFingerprint(item.eventTime, item.type, item.content);
+      final isPending =
+          item.structured[HealthRecord.kStructuredPendingAiKey] == true;
+      final semanticDup = isPending
+          ? null
+          : MedicalTextExtractor.findDuplicateRecord(
+              existingRecords: dedupPool,
+              eventDate: normalizedTime,
+              type: item.type,
+              title: itemTitle,
+              content: item.content,
+            );
+      if (existingFps.contains(fp) ||
+          existingFps.contains(rawFp) ||
+          semanticDup != null) {
         skipped++;
         continue;
       }
       existingFps.add(fp);
 
       final savedPhotoPaths = <String>[];
+      final savedPhotoHashes = <String>[];
       for (final b64 in item.allPhotosBase64) {
         try {
           final rawBytes = base64Decode(b64);
+          savedPhotoHashes.add(PrivacyScrubber.computeBytesSha256(rawBytes));
           final file = File(
             p.join(photosDir.path, 'share_${stamp}_${imgSeq++}.jpg'),
           );
@@ -747,11 +807,14 @@ class FamilyShareService {
       } else {
         structured.remove(HealthRecord.kStructuredPhotoPathsKey);
       }
+      if (savedPhotoHashes.isNotEmpty) {
+        structured[HealthRecord.kStructuredPhotoHashesKey] = savedPhotoHashes;
+      }
 
       final record = HealthRecord(
         id: _uuid.v4(),
         profileId: targetProfileId,
-        eventTime: item.eventTime,
+        eventTime: normalizedTime,
         uploadTime: item.uploadTime,
         source: item.source,
         type: item.type,
@@ -761,6 +824,7 @@ class FamilyShareService {
         tags: item.tags,
       );
       await recordDao.insert(record);
+      dedupPool.add(record);
       imported++;
     }
 
