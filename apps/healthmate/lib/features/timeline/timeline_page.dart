@@ -597,17 +597,23 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
 
       ref.read(lastImportedClipboardProvider.notifier).state = rawText;
 
+      final dao = ref.read(recordDaoProvider);
+      final existingRecords = await dao.exportAll(profileId);
+      final activeRecordById = <String, HealthRecord>{
+        for (final r in existingRecords)
+          if (!r.isDeleted) r.id: r,
+      };
       final lastBatch = ref.read(lastExternalShareBatchProvider);
-      final pendingIdSet = pendingRecords.map((r) => r.id).toSet();
       final useLastBatch = lastBatch != null &&
           lastBatch.profileId == profileId &&
           lastBatch.photoPaths.isNotEmpty &&
           lastBatch.pendingRecordIds.isNotEmpty &&
-          lastBatch.pendingRecordIds.every(pendingIdSet.contains);
+          lastBatch.pendingRecordIds.every(activeRecordById.containsKey);
 
       final targetPendingRecords = useLastBatch
-          ? pendingRecords
-              .where((r) => lastBatch.pendingRecordIds.contains(r.id))
+          ? lastBatch.pendingRecordIds
+              .map((id) => activeRecordById[id])
+              .whereType<HealthRecord>()
               .toList(growable: false)
           : pendingRecords;
 
@@ -633,9 +639,7 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
         pendingPhotos.length,
       );
 
-      final dao = ref.read(recordDaoProvider);
       final ignoreIds = targetPendingRecords.map((r) => r.id).toSet();
-      final existingRecords = await dao.exportAll(profileId);
       final coveredIndices = <int>{};
       final candidates = <({
         HealthRecord record,
@@ -892,8 +896,10 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
             .any((e) => e.name.trim().toLowerCase() == c.trim().toLowerCase()))
         .toList();
     final newMeds = suggestions.medications
+        .map(MedicalTextExtractor.normalizeMedicationName)
+        .where((m) => m.isNotEmpty)
         .where((m) => !profile.currentMedications
-            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase()))
+            .any((e) => MedicalTextExtractor.isSameMedicationName(e.name, m)))
         .toList();
 
     if (newAllergies.isEmpty && newConditions.isEmpty && newMeds.isEmpty) {
@@ -1013,11 +1019,15 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
           mergedConditions.add(ChronicCondition(name: c));
         }
       }
-      final mergedMeds = [...latest.currentMedications];
+      final mergedMeds = List<Medication>.from(
+        MedicalTextExtractor.deduplicateMedications(latest.currentMedications),
+      );
       for (final m in selMeds) {
-        if (!mergedMeds
-            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase())) {
-          mergedMeds.add(Medication.create(name: m));
+        final clean = MedicalTextExtractor.normalizeMedicationName(m);
+        if (clean.isEmpty) continue;
+        if (!mergedMeds.any(
+            (e) => MedicalTextExtractor.isSameMedicationName(e.name, clean))) {
+          mergedMeds.add(Medication.create(name: clean));
         }
       }
 

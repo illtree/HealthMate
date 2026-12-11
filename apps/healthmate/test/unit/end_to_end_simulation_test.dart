@@ -354,5 +354,27 @@ void main() {
       final restoredProfileId = await loadPersistedActiveProfileId(store: backingStore);
       expect(restoredProfileId, equals('profile-elder-01'));
     });
+
+    test('Sim-7: upside-down bottle rotation (180 deg) and medication dedup protect clinical accuracy', () {
+      final upsideDown = _makeSyntheticReportJpg(160, 100);
+      final rot90 = PrivacyScrubber.rotateImageBytes90CwSync(upsideDown);
+      expect(rot90, isNotNull);
+      final dec90 = img.decodeImage(rot90!);
+      expect(dec90!.width, equals(100));
+      expect(dec90.height, equals(160));
+
+      final rot180 = PrivacyScrubber.rotateImageBytes90CwSync(rot90);
+      expect(rot180, isNotNull);
+      final dec180 = img.decodeImage(rot180!);
+      expect(dec180!.width, equals(160));
+      expect(dec180.height, equals(100));
+
+      final cleanedMeds = MedicalTextExtractor.deduplicateMedications([
+        Medication.create(name: '布瑞派唑（拟调整）'),
+        Medication.create(name: '布瑞派唑'),
+        Medication.create(name: '予奥氮平半片'),
+      ]);
+      expect(cleanedMeds.map((m) => m.name).toList(), equals(['布瑞派唑', '奥氮平半片']));
+    });
   });
 }

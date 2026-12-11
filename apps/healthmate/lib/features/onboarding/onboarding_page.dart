@@ -128,7 +128,9 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                             ? 'Local encrypted health archive & AI organizer'
                             : '本地加密保存您的健康档案与病历',
                         style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                              color: const Color(0xFF555555),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
                             ),
                       ),
                     ],

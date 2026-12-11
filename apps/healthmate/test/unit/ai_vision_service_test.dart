@@ -285,6 +285,7 @@ Note: {this trailing brace should be ignored}.
       expect(capturedUri.toString(), equals('https://api.deepseek.com/v1/chat/completions'));
       expect(capturedHeaders['Content-Type'], contains('charset=utf-8'));
       expect(capturedBody.contains('病历'), isTrue);
+      expect(capturedBody.contains('模糊/待核实'), isTrue);
       expect(result.reports.length, equals(1));
       expect(result.reports.first.title, equals('血常规'));
     });

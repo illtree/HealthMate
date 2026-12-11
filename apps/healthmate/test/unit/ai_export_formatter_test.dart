@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:healthmate/core/models/health_profile.dart';
 import 'package:healthmate/core/models/health_record.dart';
 import 'package:healthmate/core/services/ai_export_formatter.dart';
+import 'package:healthmate/core/services/ai_vision_service.dart';
 
 void main() {
   final now = DateTime(2026, 11, 1);
@@ -194,12 +195,39 @@ WBC 12.1 ↑
     expect(normalized[2].photoIndices, equals([4, 5]));
   });
 
-  test('buildBatchCapturePrompt embeds real reference date for monitor screens', () {
-    final prompt = AiExportFormatter.buildBatchCapturePrompt(
+  test('buildBatchCapturePrompt embeds real reference date and anti-hallucination guard', () {
+    final promptZh = AiExportFormatter.buildBatchCapturePrompt(
       photoCount: 2,
       referenceDate: DateTime(2026, 12, 4),
     );
-    expect(prompt, contains('2026-12-04'));
-    expect(prompt, contains('血压计'));
+    expect(promptZh, contains('2026-12-04'));
+    expect(promptZh, contains('血压计'));
+    expect(promptZh, contains('模糊/待核实'));
+
+    final promptEn = AiExportFormatter.buildBatchCapturePrompt(
+      photoCount: 2,
+      isEnglish: true,
+      referenceDate: DateTime(2026, 12, 4),
+    );
+    expect(promptEn, contains('[unclear]'));
+  });
+
+  test('mergeProfileSuggestions normalizes and deduplicates medication names', () {
+    final merged = AiExportFormatter.mergeProfileSuggestions(
+      parsedReports: const [],
+      fromAi: const AiProfileSuggestions(
+        medications: [
+          '布瑞派唑（拟调整）',
+          '布瑞派唑',
+          '多奈哌齐（拟加用）',
+          '多奈哌齐',
+          '予奥氮平半片',
+        ],
+      ),
+    );
+    expect(
+      merged.medications,
+      equals(['布瑞派唑', '多奈哌齐', '奥氮平半片']),
+    );
   });
 }

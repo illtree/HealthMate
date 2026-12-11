@@ -212,8 +212,8 @@ class AiExportFormatter {
     if (isEnglish) {
       return '''Today is $todayStr. Please examine all $photoCount attached medical photos (labeled P0 to P${photoCount - 1}).
 ${cornerHintEn}1. Split distinct medical reports/notes into separate items in "reports"; combine multi-page photos of the same document in proper page order under "photo_indices".
-2. Extract the exact report date (YYYY-MM-DD), type ("report" | "medicalNote" | "prescription" | "other"), concise title, and clean medical summary (use semicolons or normal spacing, avoid literal \\n escapes). For formal hospital reports use the printed date; for home device screens (BP monitor, glucometer, thermometer, oximeter) or MM-DD without a year, device clocks are often outdated—use today ($todayStr). $scrubNoteEn
-3. Extract any explicitly confirmed allergies, chronic conditions/diagnoses (exclude negated/suspected/family history), and active prescribed medications into "profile_suggestions" (leave [] if none).
+2. Extract the exact report date (YYYY-MM-DD), type ("report" | "medicalNote" | "prescription" | "other"), concise title, and clean medical summary (use semicolons or normal spacing, avoid literal \\n escapes). Strict accuracy rule: if curved bottles, glare, or upside-down/blurry text make a drug name or dose unreadable, NEVER guess—mark it "[unclear]". For formal hospital reports use the printed date; for home device screens (BP monitor, glucometer, thermometer, oximeter) or MM-DD without a year, device clocks are often outdated—use today ($todayStr). $scrubNoteEn
+3. Extract any explicitly confirmed allergies, chronic conditions/diagnoses (exclude negated/suspected/family history), and active prescribed medications into "profile_suggestions" (leave [] if none; put clean drug names only without status tags like "(planned)").
 4. Start your reply with the exact block below so HealthMate can auto-import it back into the app, followed by your explanation and advice in plain text:
 
 【HEALTHMATE_IMPORT】
@@ -238,8 +238,8 @@ ${cornerHintEn}1. Split distinct medical reports/notes into separate items in "r
 
     return '''今天是 $todayStr。请帮我整理这 $photoCount 张医院报告/病历照片（编号 P0 到 P${photoCount - 1}）：
 ${cornerHintZh}1. 若照片包含多份不同日期或不同项目的文件，请分别拆成多条；若同一份报告有正反面或多页，请在 photo_indices 中按正确页序合并。
-2. 准确识别日期（YYYY-MM-DD）、类型（"report"|"medicalNote"|"prescription"|"other"）和简洁名称；若是医院纸质报告且印有完整年月日则按纸面日期，若是家用仪器屏幕照片（血压计、血糖仪、体温计等）或只有“月-日”缺少年份，仪器时钟常未校准，请一律按今天（$todayStr）填写 date。整理正文时请去除患者姓名、电话、住址、身份证/就诊卡号及医院广告页脚，指标之间用分号或逗号连接（不要输出 \\n 字符）。
-3. 若处方、病历或报告中明确出现过敏史、已确诊慢性病/诊断（排除否认/待排/家族史）及当前医嘱用药，请务必提取填入 profile_suggestions（allergies 填过敏原，conditions 填慢病/诊断名，medications 填药品名）；没有则留空 []。
+2. 准确识别日期（YYYY-MM-DD）、类型（"report"|"medicalNote"|"prescription"|"other"）和简洁名称；严禁幻觉——若输液瓶弧面、反光、倒置或模糊导致药名/剂量无法看清，严禁猜测或臆造药名，务必标注“[模糊/待核实]”。若是医院纸质报告且印有完整年月日则按纸面日期，若是家用仪器屏幕照片（血压计、血糖仪、体温计等）或只有“月-日”缺少年份，仪器时钟常未校准，请一律按今天（$todayStr）填写 date。整理正文时请去除患者姓名、电话、住址、身份证/就诊卡号及医院广告页脚，指标之间用分号或逗号连接（不要输出 \\n 字符）。
+3. 若处方、病历或报告中明确出现过敏史、已确诊慢性病/诊断（排除否认/待排/家族史）及当前医嘱用药，请务必提取填入 profile_suggestions（allergies 填过敏原，conditions 填慢病/诊断名，medications 仅填干净药名，勿带“（拟调整）”“（拟加用）”或前缀动词“予”）；没有则留空 []。
 4. 请先严格保留并输出下方【HEALTHMATE_IMPORT】...【/HEALTHMATE_IMPORT】格式的结构化 JSON（把示例文字替换为真实内容，方便 App 一键导入），然后再在下方写出通俗解读与就医建议：
 
 【HEALTHMATE_IMPORT】
@@ -517,15 +517,21 @@ ${cornerHintZh}1. 若照片包含多份不同日期或不同项目的文件，�
     }
 
     void addMedication(String raw) {
-      final v = raw.trim();
-      if (v.isEmpty) return;
-      final lower = v.toLowerCase();
-      if (medications.any((m) => m.toLowerCase().contains(lower))) {
+      final clean = MedicalTextExtractor.normalizeMedicationName(raw);
+      if (clean.isEmpty) return;
+      final key = MedicalTextExtractor.medicationDedupKey(clean);
+      if (key.isEmpty) return;
+      final existingIdx = medications.indexWhere(
+        (m) => MedicalTextExtractor.medicationDedupKey(m) == key,
+      );
+      if (existingIdx >= 0) {
+        if (clean.length > medications[existingIdx].length) {
+          medications[existingIdx] = clean;
+        }
         return;
       }
-      medications.removeWhere((m) => lower.contains(m.toLowerCase()));
-      if (seenMed.add(lower)) {
-        medications.add(v);
+      if (seenMed.add(key)) {
+        medications.add(clean);
       }
     }
 

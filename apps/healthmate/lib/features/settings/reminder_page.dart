@@ -218,7 +218,7 @@ class _ReminderCard extends StatelessWidget {
                     fontSize: 15,
                     color: reminder.status == ReminderStatus.confirmed
                         ? Colors.green
-                        : Colors.grey[700],
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
                 Row(

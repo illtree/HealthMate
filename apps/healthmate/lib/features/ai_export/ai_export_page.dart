@@ -483,8 +483,10 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
             .any((e) => e.name.trim().toLowerCase() == c.trim().toLowerCase()))
         .toList();
     final newMeds = suggestions.medications
+        .map(MedicalTextExtractor.normalizeMedicationName)
+        .where((m) => m.isNotEmpty)
         .where((m) => !profile.currentMedications
-            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase()))
+            .any((e) => MedicalTextExtractor.isSameMedicationName(e.name, m)))
         .toList();
 
     if (newAllergies.isEmpty && newConditions.isEmpty && newMeds.isEmpty) {
@@ -604,11 +606,15 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
           mergedConditions.add(ChronicCondition(name: c));
         }
       }
-      final mergedMeds = [...latest.currentMedications];
+      final mergedMeds = List<Medication>.from(
+        MedicalTextExtractor.deduplicateMedications(latest.currentMedications),
+      );
       for (final m in selMeds) {
-        if (!mergedMeds
-            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase())) {
-          mergedMeds.add(Medication.create(name: m));
+        final clean = MedicalTextExtractor.normalizeMedicationName(m);
+        if (clean.isEmpty) continue;
+        if (!mergedMeds.any(
+            (e) => MedicalTextExtractor.isSameMedicationName(e.name, clean))) {
+          mergedMeds.add(Medication.create(name: clean));
         }
       }
 
@@ -1162,7 +1168,9 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
               selected: selected,
               selectedColor: const Color(0xFF1A7A6E),
               labelStyle: TextStyle(
-                color: selected ? Colors.white : Colors.black87,
+                color: selected
+                    ? Colors.white
+                    : Theme.of(context).colorScheme.onSurface,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
               ),
               onSelected: (_) => setState(() => _consultPreset = preset),

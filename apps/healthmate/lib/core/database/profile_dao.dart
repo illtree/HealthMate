@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../models/health_profile.dart';
+import '../services/medical_text_extractor.dart';
 import 'database_helper.dart';
 
 /// 健康档案 DAO（本地加密数据库操作，兼容中英文 gender 列扩展与列命名适配）
@@ -279,6 +280,8 @@ class HealthProfileDao {
         .whereType<Medication>()
         .where((m) => m.name.trim().isNotEmpty)
         .toList();
+    final dedupedMedications =
+        MedicalTextExtractor.deduplicateMedications(medications);
 
     final rawImplants = _decodeJsonList(_pickRowValue(
       lowerRow,
@@ -326,7 +329,7 @@ class HealthProfileDao {
       )?.toString(),
       allergies: allergies,
       conditions: conditions,
-      currentMedications: medications,
+      currentMedications: dedupedMedications,
       implants: implants,
       emergencyContacts: contacts,
       createdAt: (createdStr != null && createdStr.isNotEmpty)

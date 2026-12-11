@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:healthmate/core/models/health_profile.dart';
 import 'package:healthmate/core/models/health_record.dart';
 import 'package:healthmate/core/services/medical_text_extractor.dart';
 
@@ -181,6 +182,51 @@ void main() {
         content: '高压（收缩压）：118 mmHg；低压：76 mmHg；脉搏：68',
       );
       expect(distinctBp, isNull);
+    });
+  });
+
+  group('MedicalTextExtractor medication normalization & deduplication', () {
+    test('strips planned parentheticals and leading verbs and deduplicates dirty entries', () {
+      expect(
+        MedicalTextExtractor.normalizeMedicationName('布瑞派唑（拟调整）'),
+        equals('布瑞派唑'),
+      );
+      expect(
+        MedicalTextExtractor.normalizeMedicationName('予奥氮平半片'),
+        equals('奥氮平半片'),
+      );
+      expect(
+        MedicalTextExtractor.normalizeMedicationName('枸橼酸莫沙必利片 5mg'),
+        equals('枸橼酸莫沙必利片 5mg'),
+      );
+
+      expect(
+        MedicalTextExtractor.isSameMedicationName('布瑞派唑（拟调整）', '布瑞派唑'),
+        isTrue,
+      );
+      expect(
+        MedicalTextExtractor.isSameMedicationName('维生素B1', '维生素B12'),
+        isFalse,
+      );
+
+      final deduped = MedicalTextExtractor.deduplicateMedications([
+        Medication.create(name: '布瑞派唑（拟调整）'),
+        Medication.create(name: '多奈哌齐（拟加用）'),
+        Medication.create(name: '胞磷胆碱（拟加用）'),
+        Medication.create(name: '予奥氮平半片'),
+        Medication.create(name: '布瑞派唑', dosage: '2mg', frequency: '每日1次'),
+        Medication.create(name: '多奈哌齐'),
+        Medication.create(name: '胞磷胆碱'),
+        Medication.create(name: '维生素B1'),
+        Medication.create(name: '维生素B12'),
+      ]);
+
+      expect(
+        deduped.map((m) => m.name).toList(),
+        equals(['布瑞派唑', '多奈哌齐', '胞磷胆碱', '奥氮平半片', '维生素B1', '维生素B12']),
+      );
+      expect(deduped.first.dosage, equals('2mg'));
+      expect(deduped.first.frequency, equals('每日1次'));
     });
   });
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../../shared/theme/app_theme.dart';
 import '../l10n/app_strings.dart';
 import '../models/health_profile.dart';
 import '../models/health_record.dart';
@@ -18,6 +19,7 @@ const _secureStorage = FlutterSecureStorage(
 const _legacySecureStorage = FlutterSecureStorage();
 const _activeProfileIdKey = 'healthmate_active_profile_id';
 const _languagePrefKey = 'healthmate_language';
+const _themeModePrefKey = 'healthmate_theme_mode';
 const _aiConfigPrefKey = 'healthmate_ai_config';
 const _skipExternalAiGuidePrefKey = 'healthmate_skip_external_ai_guide';
 
@@ -212,6 +214,39 @@ class LanguageNotifier extends StateNotifier<AppLanguage> {
     state = lang;
     try {
       await _store.write(_languagePrefKey, lang.name);
+    } catch (_) {}
+  }
+}
+
+/// 当前主题配色偏好（跟随系统 / 浅色 / 深色）
+final themeModeProvider =
+    StateNotifierProvider<ThemeModeNotifier, AppThemePreference>(
+  (ref) => ThemeModeNotifier(ref.watch(appPrefsStoreProvider)),
+);
+
+class ThemeModeNotifier extends StateNotifier<AppThemePreference> {
+  final AppPrefsStore _store;
+
+  ThemeModeNotifier([AppPrefsStore? store])
+      : _store = store ?? _AppPrefsStore.instance,
+        super(AppThemePreference.system) {
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await _store.read(_themeModePrefKey);
+      if (raw != null) {
+        final match = AppThemePreference.values.where((e) => e.name == raw);
+        if (match.isNotEmpty) state = match.first;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setTheme(AppThemePreference pref) async {
+    state = pref;
+    try {
+      await _store.write(_themeModePrefKey, pref.name);
     } catch (_) {}
   }
 }

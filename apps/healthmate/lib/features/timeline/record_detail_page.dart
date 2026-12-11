@@ -10,6 +10,7 @@ import '../../core/database/providers.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_record.dart';
 import '../../core/services/ai_export_formatter.dart';
+import '../../core/services/ai_vision_service.dart';
 import '../../core/services/external_share_service.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../../core/services/privacy_scrubber.dart';
@@ -24,15 +25,21 @@ class RecordDetailPage extends ConsumerStatefulWidget {
   ConsumerState<RecordDetailPage> createState() => _RecordDetailPageState();
 }
 
-class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
+class _RecordDetailPageState extends ConsumerState<RecordDetailPage>
+    with WidgetsBindingObserver {
   late HealthRecord _record;
   final FlutterTts _tts = FlutterTts();
   bool _isSpeaking = false;
   int _activePhotoIndex = 0;
+  bool _isRotatingPhoto = false;
+  bool _isReanalyzing = false;
+  bool _awaitingExternalReanalyze = false;
+  String _lastCheckedClipboard = '';
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _record = widget.record;
     _tts.setCompletionHandler(() {
       if (mounted) setState(() => _isSpeaking = false);
@@ -41,8 +48,21 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tts.stop();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _awaitingExternalReanalyze) {
+      _checkExternalReanalyzeClipboard();
+      Future.delayed(const Duration(milliseconds: 450), () {
+        if (mounted && _awaitingExternalReanalyze) {
+          _checkExternalReanalyzeClipboard();
+        }
+      });
+    }
   }
 
   Future<void> _toggleSpeech(AppStrings s) async {
@@ -333,6 +353,566 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
       text: fullText,
       chooserTitle: s.isEnglish ? 'Verify with AI' : '发给其他 AI 核实',
     );
+  }
+
+  Future<void> _rotateActivePhoto(AppStrings s, List<String> photos) async {
+    if (_isRotatingPhoto || _isReanalyzing || photos.isEmpty) return;
+    final idx = _activePhotoIndex.clamp(0, photos.length - 1);
+    final srcPath = photos[idx];
+
+    setState(() => _isRotatingPhoto = true);
+    try {
+      final appDir = await getApplicationDocumentsDirectory();
+      final imgDir = Directory(p.join(appDir.path, 'photos'));
+      if (!await imgDir.exists()) {
+        await imgDir.create(recursive: true);
+      }
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final destPath = p.join(imgDir.path, 'photo_rot_${ts}_$idx.jpg');
+      final ok = await PrivacyScrubber.rotatePhotoToNewFileIsolate(
+        srcPath,
+        destPath,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.isEnglish ? 'Failed to rotate photo' : '旋转照片失败'),
+          ),
+        );
+        return;
+      }
+
+      final updatedPaths = List<String>.from(photos);
+      updatedPaths[idx] = destPath;
+      final updatedHashes =
+          await PrivacyScrubber.computeFilesSha256(updatedPaths);
+
+      final newStructured = Map<String, dynamic>.from(_record.structured);
+      if (updatedPaths.length > 1) {
+        newStructured[HealthRecord.kStructuredPhotoPathsKey] = updatedPaths;
+      } else {
+        newStructured.remove(HealthRecord.kStructuredPhotoPathsKey);
+      }
+      if (updatedHashes.isNotEmpty) {
+        newStructured[HealthRecord.kStructuredPhotoHashesKey] = updatedHashes;
+      }
+
+      final updated = HealthRecord(
+        id: _record.id,
+        profileId: _record.profileId,
+        eventTime: _record.eventTime,
+        uploadTime: _record.uploadTime,
+        source: _record.source,
+        type: _record.type,
+        content: _record.content,
+        rawFilePath: updatedPaths.first,
+        structured: newStructured,
+        tags: _record.tags,
+        isArchived: _record.isArchived,
+        isDeleted: _record.isDeleted,
+        deletedAt: _record.deletedAt,
+      );
+
+      final dao = ref.read(recordDaoProvider);
+      await dao.update(updated);
+      await ref.read(timelineProvider.notifier).refresh();
+      invalidateRecordQueries(ref);
+
+      if (p.basename(srcPath).startsWith('photo_rot_')) {
+        try {
+          final all = await dao.exportAll(_record.profileId);
+          final stillReferenced = all.any(
+            (r) => !r.isDeleted && r.photoPaths.contains(srcPath),
+          );
+          if (!stillReferenced) {
+            File(srcPath).deleteSync();
+          }
+        } catch (_) {}
+      }
+
+      if (mounted) {
+        setState(() {
+          _record = updated;
+          _activePhotoIndex = idx;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEnglish
+                  ? 'Photo rotated 90°. Tap "Re-analyze Photos" below if needed.'
+                  : '照片已顺时针旋转 90°，可点击下方「重新识别照片」刷新正文',
+            ),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isRotatingPhoto = false);
+    }
+  }
+
+  Future<void> _reanalyzePhotos(AppStrings s, List<String> photos) async {
+    if (photos.isEmpty || _isReanalyzing || _isRotatingPhoto) return;
+    await ref.read(aiConfigProvider.notifier).ensureLoaded();
+    if (!mounted) return;
+    final aiConfig = ref.read(aiConfigProvider);
+    final profile = ref.read(currentProfileProvider).valueOrNull ??
+        await ref.read(profileDaoProvider).getProfileById(_record.profileId);
+
+    if (!aiConfig.isConfigured) {
+      await _startExternalReanalyze(s, photos, profile?.name);
+      return;
+    }
+
+    setState(() => _isReanalyzing = true);
+    try {
+      final jpegPhotos = <Uint8List>[];
+      final analyzedPaths = <String>[];
+      for (final path in photos) {
+        final bytes = await PrivacyScrubber.resizePhotoForAiIsolate(
+          path,
+          indexBadge: photos.length > 1 ? jpegPhotos.length : null,
+        );
+        if (bytes != null) {
+          jpegPhotos.add(bytes);
+          analyzedPaths.add(path);
+        }
+      }
+      if (jpegPhotos.isEmpty) {
+        throw Exception(s.isEnglish ? 'Failed to read photos' : '照片读取失败');
+      }
+
+      final result = await AiVisionService().analyzeMedicalPhotos(
+        config: aiConfig,
+        jpegPhotos: jpegPhotos,
+        patientName: profile?.name,
+        isEnglish: s.isEnglish,
+      );
+      if (!mounted) return;
+      if (result.reports.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEnglish
+                  ? 'AI returned no structured report'
+                  : 'AI 未返回有效结构化内容',
+            ),
+          ),
+        );
+        return;
+      }
+
+      final primaryReport = result.reports.first;
+      final primaryTitle = primaryReport.title.trim();
+      final primaryScrubbed = PrivacyScrubber.stripIrrelevantReportFields(
+        primaryReport.content,
+        patientName: profile?.name,
+      );
+      final primaryContent =
+          primaryScrubbed.isEmpty ? primaryReport.content : primaryScrubbed;
+      final primaryDate = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: primaryReport.eventDate,
+        title: primaryTitle,
+        content: primaryContent,
+      );
+      final dateLabel =
+          '${primaryDate.year}-${primaryDate.month.toString().padLeft(2, '0')}-${primaryDate.day.toString().padLeft(2, '0')}';
+
+      final apply = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+            s.isEnglish ? 'Confirm Re-analysis Result' : '确认替换当前记录内容？',
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$primaryTitle ($dateLabel)',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                  ),
+                ),
+                if (result.reports.length > 1) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    s.isEnglish
+                        ? 'AI also split ${result.reports.length - 1} additional item(s) which will be added.'
+                        : '本次另拆出 ${result.reports.length - 1} 条独立记录，确认后将一并保存。',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF1A7A6E),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Text(
+                  primaryContent,
+                  style: const TextStyle(fontSize: 14, height: 1.5),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.cancel),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1A7A6E),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(s.isEnglish ? 'Overwrite Record' : '确认覆盖'),
+            ),
+          ],
+        ),
+      );
+      if (apply != true || !mounted) return;
+
+      final dao = ref.read(recordDaoProvider);
+      final updated = await _applyReanalyzedReportItems(
+        dao: dao,
+        items: result.reports
+            .map((r) => (
+                  eventDate: r.eventDate,
+                  type: r.type,
+                  title: r.title,
+                  photoIndices: r.photoIndices,
+                  content: r.content,
+                ))
+            .toList(growable: false),
+        sourcePhotos: analyzedPaths,
+        patientName: profile?.name,
+      );
+      await ref.read(timelineProvider.notifier).refresh();
+      invalidateRecordQueries(ref);
+      if (mounted) {
+        setState(() {
+          _record = updated;
+          _awaitingExternalReanalyze = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEnglish ? 'Record updated from re-analysis' : '已按新识别结果覆盖更新',
+            ),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final fallbackExternal = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.isEnglish ? 'Re-analysis Failed' : '内置 AI 重识失败'),
+          content: Text(
+            s.isEnglish
+                ? 'Error: $e\n\nSwitch to External AI with the current rotated photo(s)?'
+                : '原因：$e\n\n是否改用外部 AI 重新识别当前照片？',
+            style: const TextStyle(fontSize: 14, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.cancel),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1A7A6E),
+                foregroundColor: Colors.white,
+              ),
+              child: Text(s.isEnglish ? 'Use External AI' : '发给外部 AI 重识'),
+            ),
+          ],
+        ),
+      );
+      if (fallbackExternal == true && mounted) {
+        await _startExternalReanalyze(s, photos, profile?.name);
+      }
+    } finally {
+      if (mounted) setState(() => _isReanalyzing = false);
+    }
+  }
+
+  Future<HealthRecord> _applyReanalyzedReportItems({
+    required dynamic dao,
+    required List<({
+      DateTime? eventDate,
+      RecordType? type,
+      String title,
+      List<int> photoIndices,
+      String content,
+    })> items,
+    required List<String> sourcePhotos,
+    String? patientName,
+  }) async {
+    HealthRecord? primaryUpdated;
+    for (var idx = 0; idx < items.length; idx++) {
+      final item = items[idx];
+      final mappedPaths = item.photoIndices
+          .where((i) => i >= 0 && i < sourcePhotos.length)
+          .map((i) => sourcePhotos[i])
+          .toList(growable: false);
+      final usedPaths = mappedPaths.isNotEmpty
+          ? mappedPaths
+          : (idx == 0 ? List<String>.from(sourcePhotos) : const <String>[]);
+      final usedHashes = await PrivacyScrubber.computeFilesSha256(usedPaths);
+      final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
+        item.content,
+        patientName: patientName,
+      );
+      final finalContent = scrubbed.isEmpty ? item.content : scrubbed;
+      final title = item.title.trim();
+      final eventDate = MedicalTextExtractor.normalizeCapturedRecordDate(
+        parsedDate: item.eventDate,
+        title: title,
+        content: finalContent,
+      );
+      final recType =
+          item.type ?? MedicalTextExtractor.inferRecordType(finalContent);
+
+      if (idx == 0) {
+        final newStructured = Map<String, dynamic>.from(_record.structured);
+        newStructured.remove(HealthRecord.kStructuredPendingAiKey);
+        if (title.isNotEmpty) {
+          newStructured[HealthRecord.kStructuredCustomTitleKey] = title;
+        }
+        if (usedPaths.length > 1) {
+          newStructured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
+        } else {
+          newStructured.remove(HealthRecord.kStructuredPhotoPathsKey);
+        }
+        if (usedHashes.isNotEmpty) {
+          newStructured[HealthRecord.kStructuredPhotoHashesKey] = usedHashes;
+        }
+        primaryUpdated = HealthRecord(
+          id: _record.id,
+          profileId: _record.profileId,
+          eventTime: eventDate,
+          uploadTime: _record.uploadTime,
+          source: usedPaths.isNotEmpty ? RecordSource.photo : _record.source,
+          type: recType,
+          content: finalContent,
+          rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
+          structured: newStructured,
+          tags: _record.tags,
+          isArchived: _record.isArchived,
+          isDeleted: _record.isDeleted,
+          deletedAt: _record.deletedAt,
+        );
+        await dao.update(primaryUpdated);
+      } else {
+        final extraStructured = <String, dynamic>{};
+        if (title.isNotEmpty) {
+          extraStructured[HealthRecord.kStructuredCustomTitleKey] = title;
+        }
+        if (usedPaths.length > 1) {
+          extraStructured[HealthRecord.kStructuredPhotoPathsKey] = usedPaths;
+        }
+        if (usedHashes.isNotEmpty) {
+          extraStructured[HealthRecord.kStructuredPhotoHashesKey] = usedHashes;
+        }
+        await dao.insert(HealthRecord.create(
+          profileId: _record.profileId,
+          source: usedPaths.isNotEmpty ? RecordSource.photo : RecordSource.text,
+          type: recType,
+          content: finalContent,
+          eventTime: eventDate,
+          rawFilePath: usedPaths.isNotEmpty ? usedPaths.first : null,
+          structured: extraStructured,
+        ));
+      }
+    }
+    return primaryUpdated ?? _record;
+  }
+
+  Future<void> _startExternalReanalyze(
+    AppStrings s,
+    List<String> photos,
+    String? patientName,
+  ) async {
+    final prompt = AiExportFormatter.buildBatchCapturePrompt(
+      photoCount: photos.length,
+      patientName: patientName,
+      isEnglish: s.isEnglish,
+    );
+    await Clipboard.setData(ClipboardData(text: prompt));
+    if (!mounted) return;
+
+    ref.read(lastExternalShareBatchProvider.notifier).state = PendingShareBatch(
+      profileId: _record.profileId,
+      pendingRecordIds: [_record.id],
+      photoPaths: List<String>.from(photos),
+    );
+    setState(() {
+      _awaitingExternalReanalyze = true;
+      _lastCheckedClipboard = prompt;
+    });
+
+    var sharePaths = photos;
+    if (photos.length > 1) {
+      final tempDir = await getTemporaryDirectory();
+      sharePaths = await PrivacyScrubber.prepareIndexedShareFilesIsolate(
+        photos,
+        tempDirPath: tempDir.path,
+      );
+    }
+    await ExternalShareService.shareFiles(
+      filePaths: sharePaths,
+      text: prompt,
+      chooserTitle: s.isEnglish ? 'Re-analyze with AI' : '发给外部 AI 重新识别',
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.isEnglish
+                ? 'Prompt copied. Copy AI reply back and tap Import below.'
+                : '重识提问词已复制；外部 AI 回复后复制回来即可覆盖更新本条记录',
+          ),
+          backgroundColor: const Color(0xFF1A7A6E),
+        ),
+      );
+    }
+  }
+
+  Future<void> _checkExternalReanalyzeClipboard({bool manual = false}) async {
+    if (_isReanalyzing) return;
+    final s = ref.read(appStringsProvider);
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty) {
+      if (manual && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.clipboardEmptyHint)),
+        );
+      }
+      return;
+    }
+    if (!manual &&
+        (raw == _lastCheckedClipboard ||
+            raw == ref.read(lastImportedClipboardProvider))) {
+      return;
+    }
+    _lastCheckedClipboard = raw;
+
+    final parsed = AiExportFormatter.parseExternalAiResponse(raw);
+    if (!parsed.hasReports) {
+      if (manual && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEnglish
+                  ? 'No 【HEALTHMATE_IMPORT】 block found in clipboard'
+                  : '剪贴板里未检测到 【HEALTHMATE_IMPORT】 结构化重识结果',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final photos = _record.photoPaths
+        .where((path) => File(path).existsSync())
+        .toList(growable: false);
+    final normalizedReports = AiExportFormatter.normalizeBatchReportIndices(
+      parsed.reports,
+      photos.length,
+    );
+    final first = normalizedReports.first;
+    final previewDate = first.parsedDate != null
+        ? '${first.parsedDate!.year}-${first.parsedDate!.month.toString().padLeft(2, '0')}-${first.parsedDate!.day.toString().padLeft(2, '0')}'
+        : '';
+
+    final apply = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          s.isEnglish ? 'Apply Re-analyzed Result?' : '检测到重识结果，是否覆盖本条记录？',
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                previewDate.isNotEmpty
+                    ? '${first.title} ($previewDate)'
+                    : first.title,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 15,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                first.correctedContent,
+                style: const TextStyle(fontSize: 14, height: 1.5),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1A7A6E),
+              foregroundColor: Colors.white,
+            ),
+            child: Text(s.isEnglish ? 'Overwrite Record' : '确认覆盖'),
+          ),
+        ],
+      ),
+    );
+    if (apply != true || !mounted) return;
+
+    final profile = ref.read(currentProfileProvider).valueOrNull ??
+        await ref.read(profileDaoProvider).getProfileById(_record.profileId);
+    final updated = await _applyReanalyzedReportItems(
+      dao: ref.read(recordDaoProvider),
+      items: normalizedReports
+          .map((r) => (
+                eventDate: r.parsedDate,
+                type: r.type,
+                title: r.title,
+                photoIndices: r.photoIndices,
+                content: r.correctedContent,
+              ))
+          .toList(growable: false),
+      sourcePhotos: photos,
+      patientName: profile?.name,
+    );
+    ref.read(lastImportedClipboardProvider.notifier).state = raw;
+    ref.read(lastExternalShareBatchProvider.notifier).state = null;
+    await ref.read(timelineProvider.notifier).refresh();
+    invalidateRecordQueries(ref);
+    if (mounted) {
+      setState(() {
+        _record = updated;
+        _awaitingExternalReanalyze = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.isEnglish ? 'Record overwritten cleanly' : '已按外部 AI 重识结果覆盖本条记录',
+          ),
+          backgroundColor: const Color(0xFF1A7A6E),
+        ),
+      );
+    }
   }
 
   Future<void> _editLinkedPhotos(AppStrings s) async {
@@ -668,6 +1248,7 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
                             setState(() => _activePhotoIndex = i),
                         itemBuilder: (_, i) => Image.file(
                           File(photos[i]),
+                          key: ValueKey(photos[i]),
                           fit: BoxFit.cover,
                         ),
                       ),
@@ -702,9 +1283,28 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  s.tapPhotoToZoom,
-                  style: const TextStyle(fontSize: 13, color: Colors.grey),
+                Expanded(
+                  child: Text(
+                    s.tapPhotoToZoom,
+                    style: const TextStyle(fontSize: 13, color: Colors.grey),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: (_isRotatingPhoto || _isReanalyzing)
+                      ? null
+                      : () => _rotateActivePhoto(s, photos),
+                  icon: _isRotatingPhoto
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.rotate_right, size: 16),
+                  label: Text(
+                    s.isEnglish ? 'Rotate 90°' : '旋转',
+                    style: const TextStyle(fontSize: 13),
+                  ),
                 ),
                 TextButton.icon(
                   onPressed: () => _editLinkedPhotos(s),
@@ -784,6 +1384,55 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage> {
             ),
           ),
           const SizedBox(height: 16),
+          if (photos.isNotEmpty) ...[
+            ElevatedButton.icon(
+              onPressed: (_isReanalyzing || _isRotatingPhoto)
+                  ? null
+                  : () => _reanalyzePhotos(s, photos),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1A7A6E),
+                foregroundColor: Colors.white,
+                minimumSize: const Size(double.infinity, 50),
+              ),
+              icon: _isReanalyzing
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.auto_fix_high_outlined),
+              label: Text(
+                _isReanalyzing
+                    ? (s.isEnglish ? 'Re-analyzing...' : '重新识别中…')
+                    : (s.isEnglish ? 'Re-analyze Photos' : '重新识别照片（纠正误差）'),
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (_awaitingExternalReanalyze) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _isReanalyzing
+                    ? null
+                    : () => _checkExternalReanalyzeClipboard(manual: true),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 48),
+                  foregroundColor: const Color(0xFF1A7A6E),
+                  side: const BorderSide(color: Color(0xFF1A7A6E)),
+                ),
+                icon: const Icon(Icons.content_paste_go),
+                label: Text(
+                  s.isEnglish
+                      ? 'Import Re-analysis from Clipboard'
+                      : '从剪贴板导入重识结果',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+          ],
           OutlinedButton.icon(
             onPressed: () => _shareToExternalAiForVerify(s, photos),
             style: OutlinedButton.styleFrom(
@@ -865,6 +1514,7 @@ class _FullScreenPhotoPageState extends State<_FullScreenPhotoPage> {
           child: Center(
             child: Image.file(
               File(widget.paths[i]),
+              key: ValueKey(widget.paths[i]),
               fit: BoxFit.contain,
             ),
           ),

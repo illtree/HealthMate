@@ -25,6 +25,7 @@ class HealthMateApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(appStringsProvider);
     final fontSizePref = ref.watch(fontSizeProvider);
+    final themePref = ref.watch(themeModeProvider);
     final scale = switch (fontSizePref) {
       FontSizePreference.standard => 1.0,
       FontSizePreference.large => 1.2,
@@ -34,6 +35,8 @@ class HealthMateApp extends ConsumerWidget {
     return MaterialApp(
       title: s.appTitle,
       theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: themePref.themeMode,
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
         final mediaQuery = MediaQuery.of(context);
@@ -79,6 +82,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       ref.read(aiConfigProvider.notifier).ensureLoaded();
       ref.read(skipExternalAiGuideProvider);
       ref.read(languageProvider);
+      ref.read(themeModeProvider);
     });
   }
 

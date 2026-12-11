@@ -483,14 +483,16 @@ class AiVisionService {
         ? 'You are a medical records organizer. Today is $todayStr. Analyze all attached photos (0-indexed from 0 to ${jpegPhotos.length - 1}). $indexRuleEn'
             'Split distinct medical documents into separate items in "reports" and order multi-page photos of the same document in "photo_indices". '
             'Extract YYYY-MM-DD date, type ("report" | "medicalNote" | "prescription" | "other"), concise title, and privacy-scrubbed clinical content (remove patient name${cleanName.isNotEmpty ? " ($cleanName)" : ""}, phone, address, ID numbers, and hospital ads/headers). '
+            'Strict accuracy rule: If text on curved bottles, folded paper, or upside-down/blurry labels cannot be read with certainty, NEVER guess or invent drug names, dosages, or values—write "[unclear]" for uncertain portions. '
             'Date rule: Use the printed date for formal hospital reports/prescriptions; however, for photos of home device screens (BP monitor, glucometer, thermometer, oximeter) or documents showing only MM-DD without a year, device clocks are often uncalibrated or outdated—ALWAYS use today ($todayStr) as "date". '
-            'Also extract any explicitly confirmed allergies, chronic conditions/diagnoses (exclude negated/suspected/family history), and current prescribed medications into "profile_suggestions" (leave [] if none). '
+            'Also extract any explicitly confirmed allergies, chronic conditions/diagnoses (exclude negated/suspected/family history), and current prescribed medications into "profile_suggestions" (leave [] if none; put clean drug names only without parenthetical status tags like "(planned)"). '
             'Return STRICT JSON only: {"reports":[{"date":"YYYY-MM-DD","type":"report","title":"...","photo_indices":[0],"content":"..."}],"profile_suggestions":{"allergies":[],"conditions":[],"medications":[]}}.'
         : '你是专业的个人病历整理助手。今天是 $todayStr。请查看全部附带照片（按 0 到 ${jpegPhotos.length - 1} 编号）。$indexRuleZh'
             '1) 若照片属于不同日期或不同项目，请拆分成多条 reports；若同一份报告有正反面或多页，请在 photo_indices 中按第1页、第2页顺序合并排列。'
             '2) 准确提取日期 (YYYY-MM-DD)、类型 ("report"|"medicalNote"|"prescription"|"other")、简明标题，以及剔除患者姓名${cleanName.isNotEmpty ? "（$cleanName）" : ""}、电话、住址、卡号与医院广告页脚后的干净正文。'
+            '严禁幻觉：若输液瓶弧面、反光、倒置或模糊导致药名/剂量无法看清，严禁猜测或臆造未见药名，务必原样标注“[模糊/待核实]”。'
             '日期注意：若是医院纸质报告/处方且明确印有完整年月日，以纸面日期为准；若是家用仪器屏幕照片（血压计、血糖仪、体温计、血氧仪等）或只显示“月-日”缺少清晰年份的记录，仪器内部年份常未校准，请一律按今天（$todayStr）填写 date！'
-            '3) 若病历或处方中明确出现过敏史、确诊慢性病/诊断（排除否认/待排/家族史）及当前医嘱用药，请务必提取填入 profile_suggestions（allergies、conditions、medications），没有则留空 []。'
+            '3) 若病历或处方中明确出现过敏史、确诊慢性病/诊断（排除否认/待排/家族史）及当前医嘱用药，请务必提取填入 profile_suggestions（allergies、conditions、medications），没有则留空 []；medications 仅填写干净药名，勿带“（拟调整）”“（拟加用）”或前缀动词“予”。'
             '4) 仅输出纯 JSON，格式如下：{"reports":[{"date":"YYYY-MM-DD","type":"report","title":"...","photo_indices":[0],"content":"..."}],"profile_suggestions":{"allergies":[],"conditions":[],"medications":[]}}。';
 
     final reply = await _invokeModel(

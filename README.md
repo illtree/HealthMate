@@ -1,4 +1,4 @@
-# HealthMate（健康助手）v1.0.0
+# HealthMate（健康助手）v1.0.1
 
 > 本地加密个人健康档案与双引擎 AI 病历整理助手（Flutter / Android，MIT License）
 
@@ -26,11 +26,11 @@ HealthMate 是一款**隐私优先（Local-First）**的个人健康记录与病
 ## 目录结构
 
 ```text
-D:\healthy
-├── apps\healthmate          # Flutter 应用主工程
-│   ├── lib\core             # 模型、SQLCipher DAO、隐私脱敏、双引擎 AI 与分享服务
-│   ├── lib\features         # 时间轴、拍照录入、档案、AI 问诊台、紧急卡与设置页面
-│   └── test\unit            # 单元测试
+HealthMate/
+├── apps/healthmate          # Flutter 应用主工程
+│   ├── lib/core             # 模型、SQLCipher DAO、隐私脱敏、双引擎 AI 与分享服务
+│   ├── lib/features         # 时间轴、拍照录入、档案、AI 问诊台、紧急卡与设置页面
+│   └── test/unit            # 单元测试
 ├── AGENTS.md                # 项目工程规范与架构边界
 ├── LICENSE                  # MIT 开源协议
 └── README.md

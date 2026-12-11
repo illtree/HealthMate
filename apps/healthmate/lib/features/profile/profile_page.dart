@@ -8,6 +8,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_profile.dart';
 import '../../core/services/external_share_service.dart';
 import '../../core/services/family_share_service.dart';
+import '../../core/services/medical_text_extractor.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
 
 class ProfilePage extends ConsumerWidget {
@@ -672,8 +673,52 @@ class ProfilePage extends ConsumerWidget {
       ),
     );
 
-    final name = nameCtrl.text.trim();
+    final name = MedicalTextExtractor.normalizeMedicationName(nameCtrl.text);
     if (ok != true || name.isEmpty) return;
+
+    final newDose = doseCtrl.text.trim();
+    final newFreq = freqCtrl.text.trim();
+    final existingIdx = profile.currentMedications.indexWhere(
+      (e) => MedicalTextExtractor.isSameMedicationName(e.name, name),
+    );
+
+    final List<Medication> updatedMeds;
+    if (existingIdx >= 0) {
+      if (newDose.isEmpty && newFreq.isEmpty) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                s.isEnglish
+                    ? '"$name" is already in medications'
+                    : '「$name」已在用药列表中，未重复添加',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      final existing = profile.currentMedications[existingIdx];
+      updatedMeds = List<Medication>.from(profile.currentMedications);
+      updatedMeds[existingIdx] = Medication(
+        id: existing.id,
+        name: name,
+        dosage: newDose.isNotEmpty ? newDose : existing.dosage,
+        frequency: newFreq.isNotEmpty ? newFreq : existing.frequency,
+        purpose: existing.purpose,
+        isActive: true,
+        startDate: existing.startDate,
+      );
+    } else {
+      updatedMeds = MedicalTextExtractor.deduplicateMedications([
+        ...profile.currentMedications,
+        Medication.create(
+          name: name,
+          dosage: newDose.isNotEmpty ? newDose : null,
+          frequency: newFreq.isNotEmpty ? newFreq : null,
+        ),
+      ]);
+    }
 
     final updated = HealthProfile(
       id: profile.id,
@@ -683,21 +728,22 @@ class ProfilePage extends ConsumerWidget {
       bloodType: profile.bloodType,
       allergies: profile.allergies,
       conditions: profile.conditions,
-      currentMedications: [
-        ...profile.currentMedications,
-        Medication.create(
-          name: name,
-          dosage: doseCtrl.text.trim().isNotEmpty ? doseCtrl.text.trim() : null,
-          frequency:
-              freqCtrl.text.trim().isNotEmpty ? freqCtrl.text.trim() : null,
-        ),
-      ],
+      currentMedications: updatedMeds,
       implants: profile.implants,
       emergencyContacts: profile.emergencyContacts,
       createdAt: profile.createdAt,
       updatedAt: DateTime.now(),
     );
     await _saveUpdatedProfile(ref, updated);
+    if (existingIdx >= 0 && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.isEnglish ? 'Updated "$name"' : '已更新「$name」剂量/频次',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _addEmergencyContact(

@@ -110,4 +110,20 @@ void main() {
       );
     });
   });
+
+  group('PrivacyScrubber.rotateImageBytes90CwSync', () {
+    test('rotates 120x80 JPEG clockwise by 90 degrees to 80x120', () {
+      final landscape = img.Image(width: 120, height: 80);
+      img.fill(landscape, color: img.ColorRgb8(210, 220, 230));
+      final jpgBytes = Uint8List.fromList(img.encodeJpg(landscape, quality: 90));
+
+      final rotated = PrivacyScrubber.rotateImageBytes90CwSync(jpgBytes);
+      expect(rotated, isNotNull);
+
+      final decoded = img.decodeImage(rotated!);
+      expect(decoded, isNotNull);
+      expect(decoded!.width, equals(80));
+      expect(decoded.height, equals(120));
+    });
+  });
 }

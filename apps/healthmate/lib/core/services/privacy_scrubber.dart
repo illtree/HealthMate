@@ -145,6 +145,38 @@ class PrivacyScrubber {
     }
   }
 
+  /// 顺时针旋转图片字节 90 度（先烘焙 EXIF 方向），返回新编码 JPEG
+  static Uint8List? rotateImageBytes90CwSync(Uint8List bytes) {
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null) return null;
+    final oriented = img.bakeOrientation(decoded);
+    final rotated = img.copyRotate(oriented, angle: 90);
+    return Uint8List.fromList(img.encodeJpg(rotated, quality: 90));
+  }
+
+  /// 在后台 Isolate 将照片顺时针旋转 90° 并写入新的文件路径（不覆盖原路径，避免 Image.file 缓存不刷新）
+  static Future<bool> rotatePhotoToNewFileIsolate(
+    String srcPath,
+    String destPath,
+  ) async {
+    try {
+      return await Isolate.run(() {
+        final src = File(srcPath);
+        if (!src.existsSync()) return false;
+        final rotated = rotateImageBytes90CwSync(src.readAsBytesSync());
+        if (rotated == null || rotated.isEmpty) return false;
+        final dest = File(destPath);
+        if (!dest.parent.existsSync()) {
+          dest.parent.createSync(recursive: true);
+        }
+        dest.writeAsBytesSync(rotated, flush: true);
+        return true;
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 多图发给外部 AI 前，在临时目录生成带 P0/P1... 左上角编号的压缩副本（绝不改动档案原图）
   static Future<List<String>> prepareIndexedShareFilesIsolate(
     List<String> filePaths, {

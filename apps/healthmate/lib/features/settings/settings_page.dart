@@ -35,6 +35,7 @@ class SettingsPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(appStringsProvider);
     final language = ref.watch(languageProvider);
+    final themePref = ref.watch(themeModeProvider);
     final aiConfig = ref.watch(aiConfigProvider);
     final fontSize = ref.watch(fontSizeProvider);
     final speechRate = ref.watch(speechRateProvider);
@@ -147,6 +148,33 @@ class SettingsPage extends ConsumerWidget {
                   ],
                 ),
               ),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.brightness_6_outlined,
+                            color: Color(0xFF1A7A6E), size: 26),
+                        const SizedBox(width: 12),
+                        Text(
+                          s.isEnglish ? 'Appearance' : '外观配色',
+                          style: const TextStyle(fontSize: 18),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _ThemeModeSelector(
+                      current: themePref,
+                      isEnglish: s.isEnglish,
+                      onChanged: (v) =>
+                          ref.read(themeModeProvider.notifier).setTheme(v),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
           _Section(
@@ -255,7 +283,7 @@ class SettingsPage extends ConsumerWidget {
               _Tile(
                 icon: Icons.info,
                 title: s.isEnglish ? 'Version' : '版本',
-                subtitle: 'v1.0.0',
+                subtitle: 'v1.0.1',
               ),
               _Tile(
                 icon: Icons.gavel,
@@ -947,6 +975,43 @@ class _FontSizeSelector extends StatelessWidget {
         ButtonSegment(
           value: FontSizePreference.huge,
           label: Text(isEnglish ? 'XL' : '超大'),
+        ),
+      ],
+      selected: {current},
+      onSelectionChanged: (s) => onChanged(s.first),
+      style: ButtonStyle(
+        textStyle: WidgetStateProperty.all(const TextStyle(fontSize: 14)),
+      ),
+    );
+  }
+}
+
+class _ThemeModeSelector extends StatelessWidget {
+  final AppThemePreference current;
+  final bool isEnglish;
+  final ValueChanged<AppThemePreference> onChanged;
+
+  const _ThemeModeSelector({
+    required this.current,
+    required this.isEnglish,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SegmentedButton<AppThemePreference>(
+      segments: [
+        ButtonSegment(
+          value: AppThemePreference.system,
+          label: Text(isEnglish ? 'System' : '跟随系统'),
+        ),
+        ButtonSegment(
+          value: AppThemePreference.light,
+          label: Text(isEnglish ? 'Light' : '浅色'),
+        ),
+        ButtonSegment(
+          value: AppThemePreference.dark,
+          label: Text(isEnglish ? 'Dark' : '深色'),
         ),
       ],
       selected: {current},

@@ -65,6 +65,42 @@ class _CapturePageState extends ConsumerState<CapturePage> {
     });
   }
 
+  Future<void> _rotateActivePhoto() async {
+    if (_photos.isEmpty || _isWorking) return;
+    final idx = _activeIndex.clamp(0, _photos.length - 1);
+    final s = ref.read(appStringsProvider);
+    setState(() => _isWorking = true);
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final destPath = p.join(tempDir.path, 'hm_rot_${ts}_$idx.jpg');
+      final ok = await PrivacyScrubber.rotatePhotoToNewFileIsolate(
+        _photos[idx].path,
+        destPath,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(s.isEnglish ? 'Failed to rotate photo' : '旋转照片失败'),
+          ),
+        );
+        return;
+      }
+      final oldPath = _photos[idx].path;
+      setState(() {
+        _photos[idx] = File(destPath);
+      });
+      if (p.basename(oldPath).startsWith('hm_rot_')) {
+        try {
+          File(oldPath).deleteSync();
+        } catch (_) {}
+      }
+    } finally {
+      if (mounted) setState(() => _isWorking = false);
+    }
+  }
+
   Future<void> _pickFromGallery({required bool append}) async {
     final picker = ImagePicker();
     final xFiles = await picker.pickMultiImage();
@@ -771,8 +807,10 @@ class _CapturePageState extends ConsumerState<CapturePage> {
             .any((e) => e.name.trim().toLowerCase() == c.trim().toLowerCase()))
         .toList();
     final newMeds = suggestions.medications
+        .map(MedicalTextExtractor.normalizeMedicationName)
+        .where((m) => m.isNotEmpty)
         .where((m) => !profile.currentMedications
-            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase()))
+            .any((e) => MedicalTextExtractor.isSameMedicationName(e.name, m)))
         .toList();
 
     if (newAllergies.isEmpty && newConditions.isEmpty && newMeds.isEmpty) {
@@ -892,11 +930,15 @@ class _CapturePageState extends ConsumerState<CapturePage> {
           mergedConditions.add(ChronicCondition(name: c));
         }
       }
-      final mergedMeds = [...latest.currentMedications];
+      final mergedMeds = List<Medication>.from(
+        MedicalTextExtractor.deduplicateMedications(latest.currentMedications),
+      );
       for (final m in selMeds) {
-        if (!mergedMeds
-            .any((e) => e.name.trim().toLowerCase() == m.trim().toLowerCase())) {
-          mergedMeds.add(Medication.create(name: m));
+        final clean = MedicalTextExtractor.normalizeMedicationName(m);
+        if (clean.isEmpty) continue;
+        if (!mergedMeds.any(
+            (e) => MedicalTextExtractor.isSameMedicationName(e.name, clean))) {
+          mergedMeds.add(Medication.create(name: clean));
         }
       }
 
@@ -974,6 +1016,7 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                                     setState(() => _activeIndex = i),
                                 itemBuilder: (_, i) => Image.file(
                                   _photos[i],
+                                  key: ValueKey(_photos[i].path),
                                   fit: BoxFit.contain,
                                 ),
                               ),
@@ -1109,21 +1152,53 @@ class _CapturePageState extends ConsumerState<CapturePage> {
                             child: OutlinedButton.icon(
                               onPressed:
                                   _isWorking ? null : _retakeActivePhoto,
-                              icon: const Icon(Icons.replay_outlined),
-                              label: Text(
-                                s.isEnglish ? 'Retake' : '重拍',
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                              ),
+                              icon: const Icon(Icons.replay_outlined, size: 18),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  s.isEnglish ? 'Retake' : '重拍',
+                                  maxLines: 1,
+                                ),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed:
+                                  _isWorking ? null : _rotateActivePhoto,
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                              ),
+                              icon: const Icon(Icons.rotate_right, size: 18),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  s.isEnglish ? 'Rotate' : '旋转',
+                                  maxLines: 1,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: _isWorking
                                   ? null
                                   : () => _pickFromCamera(append: true),
-                              icon: const Icon(Icons.add_a_photo_outlined),
-                              label: Text(
-                                s.isEnglish ? 'Next Photo' : '拍下一张',
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                              ),
+                              icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  s.isEnglish ? 'Next Photo' : '拍下一张',
+                                  maxLines: 1,
+                                ),
                               ),
                             ),
                           ),

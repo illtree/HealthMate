@@ -177,8 +177,98 @@ class MedicalTextExtractor {
   );
 
   static final RegExp _zhMedLeadStripRegex = RegExp(
-    r'^(?:处方|用药|医嘱|长期|规律|坚持|继续|按时|每日|每天|每晚|每早|每次|饭前|餐前|饭后|餐后|睡前|早晚|口服|服用|静滴|静推|肌注|外用|含服|冲服|嚼服|目前|同时|联合|建议|给予|予以|配合|加用|改用|使用|、|：|:|\s+|\d+\.)+',
+    r'^(?:处方|用药|医嘱|长期|规律|坚持|继续|按时|每日|每天|每晚|每早|每次|饭前|餐前|饭后|餐后|睡前|早晚|口服|服用|静滴|静推|肌注|外用|含服|冲服|嚼服|目前|同时|联合|建议|拟加用|拟调整|拟停用|拟改用|暂予|予以|给予|予|配合|加用|改用|使用|、|：|:|\s+|\d+\.)+',
   );
+
+  static final RegExp _medTentativeParenRegex = RegExp(
+    r'[（(]\s*(?:拟调整|拟加用|拟停用|拟改用|拟减量|拟增量|拟用|待调整|待调|待定|备选|暂定|暂用|调整中?|加用|proposed|planned|tentative|pending)\s*[）)]',
+    caseSensitive: false,
+  );
+
+  static final RegExp _medLeadVerbRegex = RegExp(
+    r'^(?:拟加用|拟调整|拟停用|拟改用|暂予|予以|给予|予|加用|改用|继续|口服|服用|静滴|静推|肌注|外用)\s*',
+  );
+
+  /// 清洗药名中的“（拟调整）”“（拟加用）”及前缀动词“予”等计划性修饰，保留完整药名与真实规格
+  static String normalizeMedicationName(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return '';
+    s = s.replaceAll(_medTentativeParenRegex, '').trim();
+    final strippedVerb = s.replaceFirst(_medLeadVerbRegex, '').trim();
+    if (strippedVerb.length >= 2) {
+      s = strippedVerb;
+    }
+    s = s.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    return s;
+  }
+
+  /// 生成用于去重比对的标准化药名键：移除计划性修饰及可选末尾剂量单位（保留 B1/B12 等编号）
+  static String medicationDedupKey(String raw) {
+    var s = normalizeMedicationName(raw).toLowerCase();
+    if (s.isEmpty) return '';
+    s = s.replaceAll(
+      RegExp(
+        r'\s*\d+(?:\.\d+)?\s*(?:mg|mcg|ug|μg|g|ml|iu)\b',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    s = s.replaceAll(RegExp(r'[（()）\s\-·、:：]+'), '');
+    return s;
+  }
+
+  static bool isSameMedicationName(String a, String b) {
+    final ka = medicationDedupKey(a);
+    final kb = medicationDedupKey(b);
+    return ka.isNotEmpty && ka == kb;
+  }
+
+  /// 对已有或导入的用药列表做去重并清洗脏后缀/前缀，保留已有剂量/频次/用途元数据
+  static List<Medication> deduplicateMedications(List<Medication> meds) {
+    if (meds.isEmpty) return const [];
+    final out = <Medication>[];
+    final indexByKey = <String, int>{};
+    for (final m in meds) {
+      final cleanName = normalizeMedicationName(m.name);
+      if (cleanName.isEmpty) continue;
+      final key = medicationDedupKey(cleanName);
+      if (key.isEmpty) continue;
+      final existingIdx = indexByKey[key];
+      if (existingIdx == null) {
+        indexByKey[key] = out.length;
+        out.add(Medication(
+          id: m.id,
+          name: cleanName,
+          dosage: m.dosage,
+          frequency: m.frequency,
+          purpose: m.purpose,
+          isActive: m.isActive,
+          startDate: m.startDate,
+        ));
+      } else {
+        final prev = out[existingIdx];
+        final prevHasDose = (prev.dosage ?? '').trim().isNotEmpty;
+        final currHasDose = (m.dosage ?? '').trim().isNotEmpty;
+        final pickName = !prevHasDose && currHasDose
+            ? cleanName
+            : (prev.name.length >= cleanName.length ? prev.name : cleanName);
+        out[existingIdx] = Medication(
+          id: prev.id,
+          name: pickName,
+          dosage: prevHasDose ? prev.dosage : m.dosage,
+          frequency: (prev.frequency ?? '').trim().isNotEmpty
+              ? prev.frequency
+              : m.frequency,
+          purpose: (prev.purpose ?? '').trim().isNotEmpty
+              ? prev.purpose
+              : m.purpose,
+          isActive: prev.isActive || m.isActive,
+          startDate: prev.startDate ?? m.startDate,
+        );
+      }
+    }
+    return out;
+  }
 
   static final RegExp _enMedRegex = RegExp(
     r'\b([A-Za-z][A-Za-z0-9\-]{2,26})\s+\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g)\b',
@@ -301,15 +391,17 @@ class MedicalTextExtractor {
         if (clauseHasMedContext && !_medNegateOrAllergyRegex.hasMatch(c)) {
           for (final m in _zhMedRegex.allMatches(c)) {
             var name = (m.group(1) ?? '').trim();
-            name = name.replaceFirst(_zhMedLeadStripRegex, '').trim();
+            name = normalizeMedicationName(
+              name.replaceFirst(_zhMedLeadStripRegex, '').trim(),
+            );
             if (name.length < 3 || _medNegateOrAllergyRegex.hasMatch(name)) {
               continue;
             }
             if (allergies.any((a) => name.toLowerCase().contains(a.toLowerCase()))) {
               continue;
             }
-            final key = name.toLowerCase();
-            if (seenMed.add(key)) {
+            final key = medicationDedupKey(name);
+            if (key.isNotEmpty && seenMed.add(key)) {
               medications.add(Medication.create(name: name));
             }
           }
@@ -322,23 +414,23 @@ class MedicalTextExtractor {
                 prefix.contains('停用')) {
               continue;
             }
-            final key = drug.toLowerCase();
+            final key = medicationDedupKey(drug);
             if (allergies.any((a) => key.contains(a.toLowerCase()))) {
               continue;
             }
             if (seenMed.any((existing) => existing.contains(key))) {
               continue;
             }
-            if (seenMed.add(key)) {
+            if (key.isNotEmpty && seenMed.add(key)) {
               medications.add(Medication.create(name: drug));
             }
           }
           for (final m in _enMedRegex.allMatches(c)) {
-            final name = (m.group(1) ?? '').trim();
-            final lower = name.toLowerCase();
+            final name = normalizeMedicationName((m.group(1) ?? '').trim());
+            final lower = medicationDedupKey(name);
             if (name.length < 3 || _enNonDrugCodes.contains(lower)) continue;
             if (allergies.any((a) => a.toLowerCase() == lower)) continue;
-            if (seenMed.add(lower)) {
+            if (lower.isNotEmpty && seenMed.add(lower)) {
               medications.add(Medication.create(name: name));
             }
           }

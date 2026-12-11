@@ -435,13 +435,18 @@ class FamilyShareService {
       }
     }
 
-    final localMedMap = {
-      for (final m in local.currentMedications) _normKey(m.name): m,
-    };
+    final localMedMap = <String, Medication>{};
+    for (final m in local.currentMedications) {
+      final k = MedicalTextExtractor.medicationDedupKey(m.name);
+      if (k.isNotEmpty) localMedMap.putIfAbsent(k, () => m);
+    }
+    final seenIncomingMedKeys = <String>{};
     var newMeds = 0;
     var updatedMeds = 0;
     for (final m in incoming.currentMedications) {
-      final ex = localMedMap[_normKey(m.name)];
+      final k = MedicalTextExtractor.medicationDedupKey(m.name);
+      if (k.isEmpty || !seenIncomingMedKeys.add(k)) continue;
+      final ex = localMedMap[k];
       if (ex == null) {
         newMeds++;
       } else if ((m.dosage ?? '').isNotEmpty && ex.dosage != m.dosage ||
@@ -569,15 +574,30 @@ class FamilyShareService {
       }
     }
 
-    final medications = <Medication>[...local.currentMedications];
+    final medications = List<Medication>.from(
+      MedicalTextExtractor.deduplicateMedications(local.currentMedications),
+    );
     final medIdx = <String, int>{
-      for (var i = 0; i < medications.length; i++) _normKey(medications[i].name): i,
+      for (var i = 0; i < medications.length; i++)
+        MedicalTextExtractor.medicationDedupKey(medications[i].name): i,
     };
     for (final m in incoming.currentMedications) {
-      final idx = medIdx[_normKey(m.name)];
+      final cleanName = MedicalTextExtractor.normalizeMedicationName(m.name);
+      if (cleanName.isEmpty) continue;
+      final key = MedicalTextExtractor.medicationDedupKey(cleanName);
+      if (key.isEmpty) continue;
+      final idx = medIdx[key];
       if (idx == null) {
-        medIdx[_normKey(m.name)] = medications.length;
-        medications.add(m);
+        medIdx[key] = medications.length;
+        medications.add(Medication(
+          id: m.id,
+          name: cleanName,
+          dosage: m.dosage,
+          frequency: m.frequency,
+          purpose: m.purpose,
+          isActive: m.isActive,
+          startDate: m.startDate,
+        ));
       } else if (overwrite) {
         medications[idx] = Medication(
           id: medications[idx].id,
