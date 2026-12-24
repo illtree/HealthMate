@@ -283,7 +283,7 @@ class SettingsPage extends ConsumerWidget {
               _Tile(
                 icon: Icons.info,
                 title: s.isEnglish ? 'Version' : '版本',
-                subtitle: 'v1.0.1',
+                subtitle: 'v1.0.3',
               ),
               _Tile(
                 icon: Icons.gavel,
