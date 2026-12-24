@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 class EncryptionService {
   static const String _dbKeyAlias = 'healthmate_db_key';
   static const int _keyLength = 32; // 256-bit
+  static Future<String>? _inFlightKeyFuture;
 
   final FlutterSecureStorage _storage;
 
@@ -17,12 +18,24 @@ class EncryptionService {
             const FlutterSecureStorage(
               aOptions: AndroidOptions(
                 encryptedSharedPreferences: true,
+                resetOnError: true,
               ),
             );
 
-  /// 获取数据库加密密钥
+  /// 获取数据库加密密钥（并发安全，避免首次启动多线程同时生成不同密钥）
   /// 首次调用时自动生成并存储；后续调用直接读取。
-  Future<String> getDatabaseKey() async {
+  Future<String> getDatabaseKey() {
+    if (_inFlightKeyFuture != null) {
+      return _inFlightKeyFuture!;
+    }
+    final future = _getOrCreateDatabaseKey().whenComplete(() {
+      _inFlightKeyFuture = null;
+    });
+    _inFlightKeyFuture = future;
+    return future;
+  }
+
+  Future<String> _getOrCreateDatabaseKey() async {
     try {
       final existing = await _storage.read(key: _dbKeyAlias);
       if (existing != null && existing.isNotEmpty) {

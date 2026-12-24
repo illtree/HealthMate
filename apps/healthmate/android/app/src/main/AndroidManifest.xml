@@ -39,6 +39,8 @@
     </queries>
 
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:largeHeap="true"
         android:label="健康助手"
         android:name="${applicationName}"

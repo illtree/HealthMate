@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
@@ -18,6 +19,7 @@ import 'database_schema.dart';
 class DatabaseHelper {
   static DatabaseHelper? _instance;
   static Database? _db;
+  static Future<Database>? _initFuture;
 
   DatabaseHelper._();
 
@@ -26,10 +28,20 @@ class DatabaseHelper {
     return _instance!;
   }
 
-  /// 获取已初始化的数据库实例
+  /// 获取已初始化的数据库实例（并发安全，确保只会初始化一次）
   Future<Database> get database async {
-    _db ??= await _initDatabase();
-    return _db!;
+    if (_db != null && _db!.isOpen) {
+      return _db!;
+    }
+    _initFuture ??= _initDatabase().then((db) {
+      _db = db;
+      return db;
+    }).catchError((Object e, StackTrace st) {
+      _initFuture = null;
+      _db = null;
+      Error.throwWithStackTrace(e, st);
+    });
+    return _initFuture!;
   }
 
   Future<Database> _initDatabase() async {
@@ -75,7 +87,21 @@ class DatabaseHelper {
 
   /// 关闭数据库（测试用，生产环境不需要调用）
   Future<void> close() async {
+    _initFuture = null;
     await _db?.close();
     _db = null;
+  }
+
+  /// 重置本地数据库文件（仅在密钥丢失/文件损坏无法打开且用户确认后调用）
+  Future<void> resetDatabase() async {
+    await close();
+    final appDir = await getApplicationDocumentsDirectory();
+    final dbPath = join(appDir.path, kDbName);
+    for (final suffix in ['', '-wal', '-shm', '-journal']) {
+      final file = File('$dbPath$suffix');
+      if (await file.exists()) {
+        await file.delete();
+      }
+    }
   }
 }

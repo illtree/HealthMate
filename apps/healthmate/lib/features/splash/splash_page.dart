@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
+import '../../core/database/database_helper.dart';
 import '../../core/database/providers.dart';
 import '../settings/reminder_service.dart';
 
@@ -64,17 +65,54 @@ class _SplashPageState extends ConsumerState<SplashPage>
       }
     } catch (e) {
       if (!mounted) return;
-      // 初始化失败（极少见）：显示错误，引导用户重启
+      // 初始化失败：提供重试与重置本地数据库恢复选项
       showDialog(
         context: context,
         barrierDismissible: false,
-        builder: (_) => AlertDialog(
+        builder: (dialogContext) => AlertDialog(
           title: const Text('启动失败'),
-          content: Text('数据库初始化失败，请重启App。\n错误：$e'),
+          content: Text('数据库初始化失败，请重试或重置本地数据库。\n错误：$e'),
           actions: [
             TextButton(
               onPressed: () => SystemNavigator.pop(),
               child: const Text('退出'),
+            ),
+            TextButton(
+              onPressed: () async {
+                final confirmed = await showDialog<bool>(
+                  context: dialogContext,
+                  builder: (confirmContext) => AlertDialog(
+                    title: const Text('确认重置数据库'),
+                    content: const Text(
+                      '若本地数据库密钥丢失或文件损坏，重置将清除无法解密的本地数据并重新初始化。确定继续吗？',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(confirmContext).pop(false),
+                        child: const Text('取消'),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.of(confirmContext).pop(true),
+                        child: const Text('确认重置'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed != true || !mounted) return;
+                Navigator.of(dialogContext).pop();
+                await DatabaseHelper.instance.resetDatabase();
+                if (mounted) {
+                  _initAndRoute();
+                }
+              },
+              child: const Text('重置数据库'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                _initAndRoute();
+              },
+              child: const Text('重试'),
             ),
           ],
         ),
