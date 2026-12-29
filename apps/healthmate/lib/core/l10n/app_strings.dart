@@ -74,7 +74,7 @@ class AppStrings {
   String get saveReplyToTimeline =>
       isEnglish ? 'Save to Records' : '存为 AI 建议记录';
   String get askAiHint =>
-      isEnglish ? 'Ask about your reports or symptoms...' : '输入想问医生的健康问题…';
+      isEnglish ? 'Ask a health question...' : '输入想要问的健康问题…';
 
   String get confirmImportArchive =>
       isEnglish ? 'Confirm Import' : '确认导入档案';

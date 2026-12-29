@@ -19,6 +19,8 @@ enum _AiRangePreset { days90, year1, all, custom }
 
 enum _ConsultPreset { trends, meds, followUp, custom }
 
+enum _ExternalShareMode { imageAndText, imageOnly, textOnly }
+
 class AiExportPage extends ConsumerStatefulWidget {
   const AiExportPage({super.key});
 
@@ -44,6 +46,8 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
   final List<_ChatPhotoAttachment> _pendingAttachments = [];
   bool _isSendingChat = false;
   bool _isImportingReply = false;
+  List<String> _lastSharedPhotoPaths = const [];
+  List<String> _lastSharedPendingRecordIds = const [];
 
   @override
   void dispose() {
@@ -347,8 +351,351 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
       filePaths: photos,
       text: fullText,
       chooserTitle: builtInReply != null
-          ? (s.isEnglish ? 'Verify with Other AI' : '发给其他 AI 核实')
-          : (s.isEnglish ? 'Share to External AI' : '发给外部 AI 问诊'),
+          ? (s.isEnglish ? 'Verify with Other AI' : '发给其他 AI 提问')
+          : (s.isEnglish ? 'Share to External AI' : '发给其他 AI 提问'),
+    );
+  }
+
+  Future<void> _showExternalAiShareSheet(
+    HealthProfile profile,
+    List<HealthRecord> records,
+    String? gender,
+    AppStrings s,
+  ) async {
+    final timelineItems =
+        ref.read(timelineProvider).valueOrNull ?? const <HealthRecord>[];
+    final pendingRecords =
+        timelineItems.where((r) => r.isPendingAi).toList(growable: false);
+
+    // 收集候选照片：当前输入框附件 > 待AI整理记录照片 > 区间内现有记录照片
+    final candidateOrder = <String>[];
+    final seenPaths = <String>{};
+    final pathToPendingId = <String, String>{};
+    final pickedExtraPaths = <String>[];
+
+    void addCandidate(String path, {String? pendingRecordId}) {
+      if (path.trim().isEmpty || !File(path).existsSync()) return;
+      if (seenPaths.add(path)) {
+        candidateOrder.add(path);
+      }
+      if (pendingRecordId != null) {
+        pathToPendingId[path] = pendingRecordId;
+      }
+    }
+
+    for (final att in _pendingAttachments) {
+      addCandidate(att.path);
+    }
+    for (final pr in pendingRecords) {
+      for (final p in pr.photoPaths) {
+        addCandidate(p, pendingRecordId: pr.id);
+      }
+    }
+    for (final p in AiExportFormatter.collectExistingPhotoPaths(
+      records,
+      maxCount: 24,
+    )) {
+      addCandidate(p);
+    }
+
+    final selectedPaths = <String>{
+      for (final att in _pendingAttachments)
+        if (File(att.path).existsSync()) att.path,
+      for (final pr in pendingRecords)
+        for (final p in pr.photoPaths)
+          if (File(p).existsSync()) p,
+    };
+    if (selectedPaths.length > 9) {
+      final kept = selectedPaths.take(9).toSet();
+      selectedPaths
+        ..clear()
+        ..addAll(kept);
+    }
+
+    var mode = candidateOrder.isNotEmpty
+        ? _ExternalShareMode.imageAndText
+        : _ExternalShareMode.textOnly;
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        final colorScheme = Theme.of(ctx).colorScheme;
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final includePhotos = mode != _ExternalShareMode.textOnly;
+            final canSend = mode != _ExternalShareMode.imageOnly ||
+                selectedPaths.isNotEmpty;
+
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  4,
+                  16,
+                  16 + MediaQuery.viewInsetsOf(ctx).bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      s.isEnglish ? 'Ask Other AI' : '发给其他 AI 提问',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<_ExternalShareMode>(
+                      segments: [
+                        ButtonSegment(
+                          value: _ExternalShareMode.imageAndText,
+                          icon: const Icon(Icons.perm_media_outlined, size: 16),
+                          label: Text(
+                            s.isEnglish ? 'Img+Text' : '图片+文字',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: _ExternalShareMode.imageOnly,
+                          icon: const Icon(Icons.image_outlined, size: 16),
+                          label: Text(
+                            s.isEnglish ? 'Image' : '仅图片',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: _ExternalShareMode.textOnly,
+                          icon: const Icon(Icons.text_fields, size: 16),
+                          label: Text(
+                            s.isEnglish ? 'Text' : '仅文字',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                      selected: {mode},
+                      onSelectionChanged: (sel) {
+                        setSheetState(() => mode = sel.first);
+                      },
+                    ),
+                    if (includePhotos) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              s.isEnglish
+                                  ? 'Select photos (${selectedPaths.length}/9)'
+                                  : '选择要发送的图片（已选 ${selectedPaths.length}/9）',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () async {
+                              final picker = ImagePicker();
+                              final picked = await picker.pickMultiImage(
+                                imageQuality: 92,
+                              );
+                              if (picked.isEmpty) return;
+                              setSheetState(() {
+                                for (final x in picked) {
+                                  if (seenPaths.add(x.path)) {
+                                    candidateOrder.insert(0, x.path);
+                                    pickedExtraPaths.add(x.path);
+                                  }
+                                  if (selectedPaths.length < 9) {
+                                    selectedPaths.add(x.path);
+                                  }
+                                }
+                              });
+                            },
+                            icon: const Icon(Icons.add_photo_alternate_outlined,
+                                size: 16),
+                            label: Text(
+                              s.isEnglish ? 'Pick New' : '选新图',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (candidateOrder.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Text(
+                            s.isEnglish
+                                ? 'No report photos yet. Tap "Pick New" above or switch to Text only.'
+                                : '暂无可选图片，可点击右上角“选新图”或切换为“仅文字”。',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          height: 96,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: candidateOrder.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (_, idx) {
+                              final path = candidateOrder[idx];
+                              final isSelected = selectedPaths.contains(path);
+                              final isPending =
+                                  pathToPendingId.containsKey(path);
+                              return GestureDetector(
+                                onTap: () {
+                                  setSheetState(() {
+                                    if (isSelected) {
+                                      selectedPaths.remove(path);
+                                    } else if (selectedPaths.length < 9) {
+                                      selectedPaths.add(path);
+                                    }
+                                  });
+                                },
+                                child: Stack(
+                                  children: [
+                                    Container(
+                                      width: 84,
+                                      height: 96,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: isSelected
+                                              ? const Color(0xFF1A7A6E)
+                                              : colorScheme.outlineVariant,
+                                          width: isSelected ? 2.5 : 1,
+                                        ),
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Image.file(
+                                          File(path),
+                                          fit: BoxFit.cover,
+                                        ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: Container(
+                                        width: 20,
+                                        height: 20,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: isSelected
+                                              ? const Color(0xFF1A7A6E)
+                                              : Colors.black45,
+                                          border: Border.all(
+                                            color: Colors.white,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                        child: isSelected
+                                            ? const Icon(
+                                                Icons.check,
+                                                size: 13,
+                                                color: Colors.white,
+                                              )
+                                            : null,
+                                      ),
+                                    ),
+                                    if (isPending)
+                                      Positioned(
+                                        left: 4,
+                                        bottom: 4,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 5,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.amber.shade700,
+                                            borderRadius:
+                                                BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            s.isEnglish ? 'New' : '待整理',
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: canSend ? () => Navigator.pop(ctx, true) : null,
+                      icon: const Icon(Icons.ios_share, size: 18),
+                      label: Text(
+                        s.isEnglish ? 'Send to Other AI' : '立即发送给其他 AI',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final finalPhotos = mode == _ExternalShareMode.textOnly
+        ? const <String>[]
+        : candidateOrder
+            .where((p) => selectedPaths.contains(p))
+            .toList(growable: false);
+
+    _lastSharedPhotoPaths = finalPhotos;
+    _lastSharedPendingRecordIds = finalPhotos
+        .map((p) => pathToPendingId[p])
+        .whereType<String>()
+        .toSet()
+        .toList(growable: false);
+
+    String? fullText;
+    if (mode != _ExternalShareMode.imageOnly) {
+      final prompt = _buildContext(profile, records, gender, s);
+      final draftChat = _chatController.text.trim();
+      final selectedAsk = draftChat.isNotEmpty
+          ? draftChat
+          : _presetQuestionPrompt(_consultPreset, s);
+      fullText = '$prompt\n\n$selectedAsk';
+      await Clipboard.setData(ClipboardData(text: fullText));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.isEnglish
+                ? 'Anonymized summary & question copied. Opening share sheet...'
+                : '脱敏摘要与问题已复制，如外部客户端未自动带入文字可直接粘贴',
+          ),
+          backgroundColor: const Color(0xFF1A7A6E),
+        ),
+      );
+    }
+
+    await ExternalShareService.shareFiles(
+      filePaths: finalPhotos,
+      text: fullText,
+      chooserTitle: s.isEnglish ? 'Ask Other AI' : '发给其他 AI 提问',
     );
   }
 
@@ -378,6 +725,35 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
       ref.read(lastImportedClipboardProvider.notifier).state = text;
 
       var importedCount = 0;
+      var fusedCount = 0;
+
+      // 优先准备可融合的“待 AI 整理”记录（优先匹配刚发送给外部 AI 的照片所在记录）
+      final pendingCandidates = <HealthRecord>[];
+      final seenPendingIds = <String>{};
+      for (final id in _lastSharedPendingRecordIds) {
+        for (final rec in existingRecords) {
+          if (rec.id == id && rec.isPendingAi && seenPendingIds.add(rec.id)) {
+            pendingCandidates.add(rec);
+          }
+        }
+      }
+      if (_lastSharedPhotoPaths.isNotEmpty) {
+        final sharedSet = _lastSharedPhotoPaths.toSet();
+        for (final rec in existingRecords) {
+          if (rec.isPendingAi &&
+              seenPendingIds.add(rec.id) &&
+              rec.photoPaths.any(sharedSet.contains)) {
+            pendingCandidates.add(rec);
+          }
+        }
+      }
+      for (final rec in existingRecords) {
+        if (rec.isPendingAi && seenPendingIds.add(rec.id)) {
+          pendingCandidates.add(rec);
+        }
+      }
+      final consumedPendingIds = <String>{};
+
       for (final block in parsed.reports) {
         final scrubbed = PrivacyScrubber.stripIrrelevantReportFields(
           block.correctedContent,
@@ -387,12 +763,62 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
             scrubbed.isEmpty ? block.correctedContent : scrubbed;
         final targetDate = block.parsedDate ?? DateTime.now();
         final normContent = AiExportFormatter.normalizeForDedup(finalContent);
+
+        // 查找可融合的待整理照片记录
+        HealthRecord? pendingTarget;
+        for (final cand in pendingCandidates) {
+          if (consumedPendingIds.contains(cand.id)) continue;
+          final sameDay = cand.eventTime.year == targetDate.year &&
+              cand.eventTime.month == targetDate.month &&
+              cand.eventTime.day == targetDate.day;
+          if (sameDay ||
+              _lastSharedPendingRecordIds.contains(cand.id) ||
+              parsed.reports.length == 1) {
+            pendingTarget = cand;
+            break;
+          }
+        }
+
+        if (pendingTarget != null) {
+          consumedPendingIds.add(pendingTarget.id);
+          final updatedStructured =
+              Map<String, dynamic>.from(pendingTarget.structured);
+          updatedStructured[HealthRecord.kStructuredPendingAiKey] = false;
+          if (block.title.trim().isNotEmpty) {
+            updatedStructured[HealthRecord.kStructuredCustomTitleKey] =
+                block.title.trim();
+          }
+          final updated = pendingTarget.copyWith(
+            content: finalContent,
+            eventTime: block.parsedDate ?? pendingTarget.eventTime,
+            type: block.type ??
+                MedicalTextExtractor.inferRecordType(block.correctedContent),
+            structured: updatedStructured,
+          );
+          await dao.update(updated);
+          final idx =
+              existingRecords.indexWhere((e) => e.id == pendingTarget!.id);
+          if (idx >= 0) existingRecords[idx] = updated;
+          fusedCount++;
+          continue;
+        }
+
         final isDup = existingRecords.any((e) =>
+            !e.isPendingAi &&
             e.eventTime.year == targetDate.year &&
             e.eventTime.month == targetDate.month &&
             e.eventTime.day == targetDate.day &&
             AiExportFormatter.normalizeForDedup(e.content) == normContent);
         if (isDup) continue;
+
+        final unlinkedPhotos = (parsed.reports.length == 1 &&
+                _lastSharedPhotoPaths.isNotEmpty)
+            ? _lastSharedPhotoPaths
+                .where((p) =>
+                    File(p).existsSync() &&
+                    !existingRecords.any((e) => e.photoPaths.contains(p)))
+                .toList(growable: false)
+            : const <String>[];
 
         final rec = HealthRecord.create(
           profileId: profileId,
@@ -401,9 +827,12 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
               MedicalTextExtractor.inferRecordType(block.correctedContent),
           content: finalContent,
           eventTime: targetDate,
+          rawFilePath: unlinkedPhotos.isNotEmpty ? unlinkedPhotos.first : null,
           structured: {
             if (block.title.trim().isNotEmpty)
               HealthRecord.kStructuredCustomTitleKey: block.title.trim(),
+            if (unlinkedPhotos.isNotEmpty)
+              HealthRecord.kStructuredPhotoPathsKey: unlinkedPhotos,
           },
         );
         await dao.insert(rec);
@@ -439,15 +868,25 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
       );
 
       if (mounted) {
+        final String statusMsg;
+        if (fusedCount > 0 && importedCount > 0) {
+          statusMsg = s.isEnglish
+              ? 'Merged $fusedCount pending record(s) and added $importedCount new.'
+              : '已融合更新 $fusedCount 条待整理记录，并新增 $importedCount 条记录';
+        } else if (fusedCount > 0) {
+          statusMsg = s.isEnglish
+              ? 'Merged into $fusedCount existing photo record(s).'
+              : '已将识别结果融合更新到 $fusedCount 条待整理记录';
+        } else if (importedCount == 0) {
+          statusMsg = s.isEnglish
+              ? 'Already imported earlier (skipped duplicates)'
+              : '该内容已导入过，未重复添加';
+        } else {
+          statusMsg = s.savedToTimeline;
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              importedCount == 0
-                  ? (s.isEnglish
-                      ? 'Already imported earlier (skipped duplicates)'
-                      : '该内容已导入过，未重复添加')
-                  : s.savedToTimeline,
-            ),
+            content: Text(statusMsg),
             backgroundColor: const Color(0xFF1A7A6E),
           ),
         );
@@ -814,7 +1253,7 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () => _copyAndShareToExternalAi(
+                          onPressed: () => _showExternalAiShareSheet(
                             profile,
                             records,
                             gender,
@@ -828,7 +1267,7 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
                           label: FittedBox(
                             fit: BoxFit.scaleDown,
                             child: Text(
-                              s.isEnglish ? 'Ask Other AI' : '发给其他 AI 核实',
+                              s.isEnglish ? 'Ask Other AI' : '发给其他 AI 提问',
                               maxLines: 1,
                               style: const TextStyle(fontSize: 13),
                             ),
@@ -877,6 +1316,8 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
     AiConfig aiConfig,
     AppStrings s,
   ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = colorScheme.brightness == Brightness.dark;
     final quickPresets = [
       _ConsultPreset.trends,
       _ConsultPreset.meds,
@@ -1091,8 +1532,14 @@ class _AiExportPageState extends ConsumerState<AiExportPage> {
         Container(
           padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
           decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border(top: BorderSide(color: Colors.grey.shade200)),
+            color: isDark ? colorScheme.surface : Colors.white,
+            border: Border(
+              top: BorderSide(
+                color: isDark
+                    ? colorScheme.outlineVariant
+                    : Colors.grey.shade200,
+              ),
+            ),
           ),
           child: Row(
             children: [

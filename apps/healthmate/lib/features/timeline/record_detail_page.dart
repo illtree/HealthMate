@@ -1164,6 +1164,8 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage>
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStringsProvider);
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = colorScheme.brightness == Brightness.dark;
     final title = MedicalTextExtractor.buildTimelineTitle(
       _record,
       isEnglish: s.isEnglish,
@@ -1331,10 +1333,14 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage>
 
           Card(
             elevation: 0,
-            color: Colors.grey.shade50,
+            color: isDark ? colorScheme.surface : Colors.grey.shade50,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
-              side: BorderSide(color: Colors.grey.shade200),
+              side: BorderSide(
+                color: isDark
+                    ? colorScheme.outlineVariant
+                    : Colors.grey.shade200,
+              ),
             ),
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -1346,10 +1352,12 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage>
                       Expanded(
                         child: Text(
                           s.recordContent,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
-                            color: Color(0xFF1A7A6E),
+                            color: isDark
+                                ? const Color(0xFF4FB3A7)
+                                : const Color(0xFF1A7A6E),
                           ),
                         ),
                       ),
@@ -1377,7 +1385,11 @@ class _RecordDetailPageState extends ConsumerState<RecordDetailPage>
                   const SizedBox(height: 8),
                   SelectableText(
                     _record.content,
-                    style: const TextStyle(fontSize: 17, height: 1.6),
+                    style: TextStyle(
+                      fontSize: 17,
+                      height: 1.6,
+                      color: isDark ? colorScheme.onSurface : Colors.black87,
+                    ),
                   ),
                 ],
               ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
+import '../../core/services/app_update_service.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/health_profile.dart';
 import '../../core/services/ai_vision_service.dart';
@@ -283,7 +284,15 @@ class SettingsPage extends ConsumerWidget {
               _Tile(
                 icon: Icons.info,
                 title: s.isEnglish ? 'Version' : '版本',
-                subtitle: 'v1.0.3',
+                subtitle: 'v$kCurrentAppVersion',
+              ),
+              _Tile(
+                icon: Icons.system_update_outlined,
+                title: s.isEnglish ? 'Check for Updates' : '检查更新',
+                subtitle: s.isEnglish
+                    ? 'Check GitHub Releases for a newer APK'
+                    : '检查 GitHub Releases 是否有新版本',
+                onTap: () => _checkForUpdatesManually(context, ref, s),
               ),
               _Tile(
                 icon: Icons.gavel,
@@ -824,6 +833,82 @@ class SettingsPage extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _checkForUpdatesManually(
+    BuildContext context,
+    WidgetRef ref,
+    AppStrings s,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          s.isEnglish ? 'Checking for updates...' : '正在检查更新…',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+
+    final prefs = ref.read(appPrefsStoreProvider);
+    final service = AppUpdateService(
+      readPref: prefs.read,
+      writePref: prefs.write,
+    );
+    final result = await service.checkForUpdateResult();
+    if (!context.mounted) return;
+    messenger.hideCurrentSnackBar();
+
+    switch (result.status) {
+      case AppUpdateStatus.updateAvailable:
+      case AppUpdateStatus.skipped:
+        final release = result.release;
+        if (release != null) {
+          await showAppUpdateDialog(
+            context,
+            release,
+            isEnglish: s.isEnglish,
+            service: service,
+          );
+        }
+        break;
+      case AppUpdateStatus.upToDate:
+      case AppUpdateStatus.cooldown:
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEnglish
+                  ? 'You are already on the latest version (v$kCurrentAppVersion).'
+                  : '当前已是最新版本（v$kCurrentAppVersion）',
+            ),
+            backgroundColor: const Color(0xFF1A7A6E),
+          ),
+        );
+        break;
+      case AppUpdateStatus.noApkAsset:
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              s.isEnglish
+                  ? 'A new release was found, but no APK asset is attached yet.'
+                  : '发现新版本，但暂未上传 APK 安装包，请稍后再试',
+            ),
+          ),
+        );
+        break;
+      case AppUpdateStatus.error:
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              result.errorMessage ??
+                  (s.isEnglish ? 'Update check failed.' : '检查更新失败，请稍后重试'),
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        break;
+    }
   }
 
   void _showDisclaimer(BuildContext context, AppStrings s) {

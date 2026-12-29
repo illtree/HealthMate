@@ -1125,6 +1125,8 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
     final aiConfig = ref.watch(aiConfigProvider);
     final timelineAsync = ref.watch(timelineProvider);
     final notifier = ref.read(timelineProvider.notifier);
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = colorScheme.brightness == Brightness.dark;
 
     final allItems = timelineAsync.valueOrNull ?? const <HealthRecord>[];
     final pendingRecords =
@@ -1297,9 +1299,13 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
               margin: const EdgeInsets.fromLTRB(16, 6, 16, 4),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: Colors.amber.shade50,
+                color: isDark ? const Color(0xFF2A2214) : Colors.amber.shade50,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.amber.shade200),
+                border: Border.all(
+                  color: isDark
+                      ? const Color(0xFF6B5322)
+                      : Colors.amber.shade200,
+                ),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1307,9 +1313,11 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
                 children: [
                   Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.hourglass_top,
-                        color: Colors.orange,
+                        color: isDark
+                            ? Colors.amber.shade200
+                            : Colors.orange,
                         size: 18,
                       ),
                       const SizedBox(width: 8),
@@ -1318,9 +1326,12 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
                           s.isEnglish
                               ? '${pendingRecords.length} photo record(s) awaiting AI'
                               : '有 ${pendingRecords.length} 条照片记录待 AI 整理',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
+                            color: isDark
+                                ? Colors.amber.shade100
+                                : Colors.black87,
                           ),
                         ),
                       ),
@@ -1532,9 +1543,14 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
                       return Card(
                         margin: const EdgeInsets.only(bottom: 10),
                         elevation: 0.5,
+                        color: isDark ? colorScheme.surface : null,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
-                          side: BorderSide(color: Colors.grey.shade200),
+                          side: BorderSide(
+                            color: isDark
+                                ? colorScheme.outlineVariant
+                                : Colors.grey.shade200,
+                          ),
                         ),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(14),
@@ -1592,9 +1608,11 @@ class _TimelinePageState extends ConsumerState<TimelinePage>
                                       const SizedBox(height: 6),
                                       Text(
                                         r.summary,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 15,
-                                          color: Colors.black87,
+                                          color: isDark
+                                              ? colorScheme.onSurface
+                                              : Colors.black87,
                                           height: 1.4,
                                         ),
                                         maxLines: 2,

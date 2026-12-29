@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/database/providers.dart';
+import 'core/services/app_update_service.dart';
 import 'features/ai_export/ai_export_page.dart';
 import 'features/onboarding/onboarding_page.dart';
 import 'features/profile/profile_page.dart';
@@ -83,7 +84,24 @@ class _MainShellState extends ConsumerState<MainShell> {
       ref.read(skipExternalAiGuideProvider);
       ref.read(languageProvider);
       ref.read(themeModeProvider);
+      _checkAppUpdateSilently();
     });
+  }
+
+  Future<void> _checkAppUpdateSilently() async {
+    final prefs = ref.read(appPrefsStoreProvider);
+    final service = AppUpdateService(
+      readPref: prefs.read,
+      writePref: prefs.write,
+    );
+    final release = await service.checkForAutoUpdate();
+    if (release == null || !mounted) return;
+    await showAppUpdateDialog(
+      context,
+      release,
+      isEnglish: ref.read(appStringsProvider).isEnglish,
+      service: service,
+    );
   }
 
   @override
