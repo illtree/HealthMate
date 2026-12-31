@@ -10,6 +10,7 @@ import '../../core/services/external_share_service.dart';
 import '../../core/services/family_share_service.dart';
 import '../../core/services/medical_text_extractor.dart';
 import '../../shared/widgets/profile_switcher_button.dart';
+import 'widgets/chronic_condition_sheet.dart';
 
 class ProfilePage extends ConsumerWidget {
   const ProfilePage({super.key});
@@ -33,7 +34,7 @@ class ProfilePage extends ConsumerWidget {
               ),
             ),
           ),
-          const ProfileSwitcherButton(),
+          const ProfileSwitcherButton(openProfileOnTapActive: false),
         ],
       ),
       body: profileAsync.when(
@@ -178,75 +179,112 @@ class ProfilePage extends ConsumerWidget {
                 title: s.conditions,
                 icon: Icons.medical_information_outlined,
                 actionLabel: s.isEnglish ? '+ Add' : '+ 添加',
-                onAction: () => _addSimpleItem(
-                  context: context,
-                  ref: ref,
-                  profile: profile,
-                  title: s.conditions,
-                  hint: s.isEnglish ? 'e.g. Hypertension' : '例如：高血压、糖尿病',
-                  onSave: (val) => HealthProfile(
-                    id: profile.id,
-                    name: profile.name,
-                    avatarPath: profile.avatarPath,
-                    birthDate: profile.birthDate,
-                    bloodType: profile.bloodType,
-                    allergies: profile.allergies,
-                    conditions: [
-                      ...profile.conditions,
-                      ChronicCondition(name: val),
-                    ],
-                    currentMedications: profile.currentMedications,
-                    implants: profile.implants,
-                    emergencyContacts: profile.emergencyContacts,
-                    createdAt: profile.createdAt,
-                    updatedAt: DateTime.now(),
-                  ),
-                ),
+                onAction: () async {
+                  final created = await showChronicConditionSheet(
+                    context: context,
+                    isEnglish: s.isEnglish,
+                  );
+                  if (created == null) return;
+                  await _saveUpdatedProfile(
+                    ref,
+                    HealthProfile(
+                      id: profile.id,
+                      name: profile.name,
+                      avatarPath: profile.avatarPath,
+                      birthDate: profile.birthDate,
+                      bloodType: profile.bloodType,
+                      allergies: profile.allergies,
+                      conditions: [...profile.conditions, created],
+                      currentMedications: profile.currentMedications,
+                      implants: profile.implants,
+                      emergencyContacts: profile.emergencyContacts,
+                      createdAt: profile.createdAt,
+                      updatedAt: DateTime.now(),
+                    ),
+                  );
+                },
                 child: profile.conditions.isEmpty
                     ? _EmptyLine(s.isEnglish ? 'None recorded' : '暂无记录')
                     : Column(
-                        children: profile.conditions
-                            .map((c) => ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  dense: true,
-                                  title: Text(c.name,
-                                      style: const TextStyle(fontSize: 17)),
-                                  subtitle: (c.diagnosedYear != null ||
-                                          c.notes != null)
-                                      ? Text(
-                                          [c.diagnosedYear, c.notes]
-                                              .whereType<String>()
-                                              .where((e) => e.isNotEmpty)
-                                              .join(' · '),
-                                        )
-                                      : null,
-                                  trailing: IconButton(
-                                    icon: const Icon(Icons.delete_outline,
-                                        size: 20),
-                                    onPressed: () => _saveUpdatedProfile(
-                                      ref,
-                                      HealthProfile(
-                                        id: profile.id,
-                                        name: profile.name,
-                                        avatarPath: profile.avatarPath,
-                                        birthDate: profile.birthDate,
-                                        bloodType: profile.bloodType,
-                                        allergies: profile.allergies,
-                                        conditions: profile.conditions
-                                            .where((e) => e.name != c.name)
-                                            .toList(),
-                                        currentMedications:
-                                            profile.currentMedications,
-                                        implants: profile.implants,
-                                        emergencyContacts:
-                                            profile.emergencyContacts,
-                                        createdAt: profile.createdAt,
-                                        updatedAt: DateTime.now(),
-                                      ),
-                                    ),
-                                  ),
-                                ))
-                            .toList(),
+                        children: profile.conditions.asMap().entries.map((entry) {
+                          final idx = entry.key;
+                          final c = entry.value;
+                          final subtitleParts = [
+                            c.status,
+                            c.diagnosedYear,
+                            c.notes,
+                          ]
+                              .whereType<String>()
+                              .map((e) => e.trim())
+                              .where((e) => e.isNotEmpty)
+                              .toList();
+                          Future<void> deleteAt() async {
+                            final next = [...profile.conditions]..removeAt(idx);
+                            await _saveUpdatedProfile(
+                              ref,
+                              HealthProfile(
+                                id: profile.id,
+                                name: profile.name,
+                                avatarPath: profile.avatarPath,
+                                birthDate: profile.birthDate,
+                                bloodType: profile.bloodType,
+                                allergies: profile.allergies,
+                                conditions: next,
+                                currentMedications: profile.currentMedications,
+                                implants: profile.implants,
+                                emergencyContacts: profile.emergencyContacts,
+                                createdAt: profile.createdAt,
+                                updatedAt: DateTime.now(),
+                              ),
+                            );
+                          }
+
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            onTap: () async {
+                              final updated = await showChronicConditionSheet(
+                                context: context,
+                                isEnglish: s.isEnglish,
+                                initial: c,
+                                onDelete: deleteAt,
+                              );
+                              if (updated == null) return;
+                              final next = [...profile.conditions];
+                              next[idx] = updated;
+                              await _saveUpdatedProfile(
+                                ref,
+                                HealthProfile(
+                                  id: profile.id,
+                                  name: profile.name,
+                                  avatarPath: profile.avatarPath,
+                                  birthDate: profile.birthDate,
+                                  bloodType: profile.bloodType,
+                                  allergies: profile.allergies,
+                                  conditions: next,
+                                  currentMedications: profile.currentMedications,
+                                  implants: profile.implants,
+                                  emergencyContacts: profile.emergencyContacts,
+                                  createdAt: profile.createdAt,
+                                  updatedAt: DateTime.now(),
+                                ),
+                              );
+                            },
+                            title: Text(c.name,
+                                style: const TextStyle(fontSize: 17)),
+                            subtitle: subtitleParts.isNotEmpty
+                                ? Text(
+                                    subtitleParts.join(' · '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  )
+                                : null,
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 20),
+                              onPressed: deleteAt,
+                            ),
+                          );
+                        }).toList(),
                       ),
               ),
               const SizedBox(height: 14),

@@ -2,10 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/database/providers.dart';
 import '../../core/models/health_profile.dart';
+import '../../features/profile/profile_page.dart';
 
 /// 顶部档案一键切换按钮
 class ProfileSwitcherButton extends ConsumerWidget {
-  const ProfileSwitcherButton({super.key});
+  final bool openProfileOnTapActive;
+
+  const ProfileSwitcherButton({
+    super.key,
+    this.openProfileOnTapActive = true,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -43,7 +49,9 @@ class ProfileSwitcherButton extends ConsumerWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => const _ProfileSwitcherSheet(),
+      builder: (_) => _ProfileSwitcherSheet(
+        openProfileOnTapActive: openProfileOnTapActive,
+      ),
     );
   }
 }
@@ -183,7 +191,9 @@ Future<String?> ensureActiveProfileId(
 }
 
 class _ProfileSwitcherSheet extends ConsumerWidget {
-  const _ProfileSwitcherSheet();
+  final bool openProfileOnTapActive;
+
+  const _ProfileSwitcherSheet({this.openProfileOnTapActive = true});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -264,7 +274,11 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
                         title: Text(p.name, style: const TextStyle(fontSize: 18)),
                         subtitle: Text(
                           isActive
-                              ? (s.isEnglish ? 'Active' : '当前使用')
+                              ? (openProfileOnTapActive
+                                  ? (s.isEnglish
+                                      ? 'Active · Tap to view/edit'
+                                      : '当前使用 · 点击查看/编辑')
+                                  : (s.isEnglish ? 'Active' : '当前使用'))
                               : (s.isEnglish ? 'Tap to switch' : '点击切换'),
                           style: TextStyle(
                             fontSize: 14,
@@ -274,14 +288,34 @@ class _ProfileSwitcherSheet extends ConsumerWidget {
                           ),
                         ),
                         trailing: isActive
-                            ? const Icon(Icons.check_circle,
-                                color: Color(0xFF1A7A6E))
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (openProfileOnTapActive)
+                                    const Icon(
+                                      Icons.chevron_right,
+                                      color: Color(0xFF1A7A6E),
+                                    ),
+                                  const Icon(Icons.check_circle,
+                                      color: Color(0xFF1A7A6E)),
+                                ],
+                              )
                             : null,
                         onTap: () async {
+                          final navigator = Navigator.of(context);
                           if (!isActive) {
                             await switchActiveProfile(ref, p.id);
+                            if (context.mounted) navigator.pop();
+                            return;
                           }
-                          if (context.mounted) Navigator.pop(context);
+                          if (context.mounted) navigator.pop();
+                          if (openProfileOnTapActive) {
+                            navigator.push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const ProfilePage(),
+                              ),
+                            );
+                          }
                         },
                       );
                     },

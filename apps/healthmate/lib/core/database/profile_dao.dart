@@ -138,6 +138,10 @@ class HealthProfileDao {
             .map((c) => {
                   'name': c.name,
                   'diagnosedYear': c.diagnosedYear,
+                  'status': c.status,
+                  'hospital': c.hospital,
+                  'treatments': c.treatments,
+                  'recommendedTreatments': c.recommendedTreatments,
                   'notes': c.notes,
                 })
             .toList(),
@@ -232,6 +236,12 @@ class HealthProfileDao {
               name: item['name']?.toString() ?? '',
               diagnosedYear: item['diagnosedYear']?.toString() ??
                   item['diagnosed_year']?.toString(),
+              status: item['status']?.toString(),
+              hospital: item['hospital']?.toString(),
+              treatments: item['treatments']?.toString(),
+              recommendedTreatments:
+                  item['recommendedTreatments']?.toString() ??
+                      item['recommended_treatments']?.toString(),
               notes: item['notes']?.toString(),
             );
           }

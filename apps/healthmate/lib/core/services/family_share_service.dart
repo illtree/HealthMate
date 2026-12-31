@@ -149,6 +149,10 @@ class FamilyShareService {
             .map((c) => {
                   'name': c.name,
                   'diagnosedYear': c.diagnosedYear,
+                  'status': c.status,
+                  'hospital': c.hospital,
+                  'treatments': c.treatments,
+                  'recommendedTreatments': c.recommendedTreatments,
                   'notes': c.notes,
                 })
             .toList(),
@@ -233,6 +237,11 @@ class FamilyShareService {
             .map((m) => ChronicCondition(
                   name: m['name']?.toString() ?? '',
                   diagnosedYear: m['diagnosedYear']?.toString(),
+                  status: m['status']?.toString(),
+                  hospital: m['hospital']?.toString(),
+                  treatments: m['treatments']?.toString(),
+                  recommendedTreatments:
+                      m['recommendedTreatments']?.toString(),
                   notes: m['notes']?.toString(),
                 ))
             .where((c) => c.name.trim().isNotEmpty)
@@ -430,6 +439,11 @@ class FamilyShareService {
         newConds++;
       } else if ((c.diagnosedYear ?? '').isNotEmpty &&
               ex.diagnosedYear != c.diagnosedYear ||
+          (c.status ?? '').isNotEmpty && ex.status != c.status ||
+          (c.hospital ?? '').isNotEmpty && ex.hospital != c.hospital ||
+          (c.treatments ?? '').isNotEmpty && ex.treatments != c.treatments ||
+          (c.recommendedTreatments ?? '').isNotEmpty &&
+              ex.recommendedTreatments != c.recommendedTreatments ||
           (c.notes ?? '').isNotEmpty && ex.notes != c.notes) {
         updatedConds++;
       }
@@ -569,6 +583,11 @@ class FamilyShareService {
         conditions[idx] = ChronicCondition(
           name: conditions[idx].name,
           diagnosedYear: c.diagnosedYear ?? conditions[idx].diagnosedYear,
+          status: c.status ?? conditions[idx].status,
+          hospital: c.hospital ?? conditions[idx].hospital,
+          treatments: c.treatments ?? conditions[idx].treatments,
+          recommendedTreatments: c.recommendedTreatments ??
+              conditions[idx].recommendedTreatments,
           notes: c.notes ?? conditions[idx].notes,
         );
       }

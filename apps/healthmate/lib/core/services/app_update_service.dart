@@ -8,20 +8,28 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 /// 当前应用版本号（后续与 pubspec.yaml 保持同步）。
-const String kCurrentAppVersion = '1.0.4';
+const String kCurrentAppVersion = '1.0.5';
 
 /// GitHub Releases 最新版本检查接口。
 const String kLatestReleaseApiUrl =
     'https://api.github.com/repos/illtree/HealthMate/releases/latest';
 
+/// GitHub Releases 最新版本网页地址（API 限流时降级使用，不占 REST API 配额）。
+const String kLatestReleaseWebUrl =
+    'https://github.com/illtree/HealthMate/releases/latest';
+
 /// Android 原生安装通道名称。
 const String kAppUpdaterChannelName = 'com.healthmate.healthmate/app_updater';
 
 /// 临时目录下保存的 APK 文件名。
-const String kUpdateApkFileName = 'healthmate_update.apk';
+const String kUpdateApkFileName = 'HealthMate$kCurrentAppVersion.apk';
 
 /// 偏好键：上次自动检查时间戳（毫秒）。
 const String kPrefLastAutoCheckMs = 'app_update_last_auto_check_ms';
+
+/// 偏好键：上次检查返回的 ETag 与响应 JSON 缓存（304 不计入 GitHub 限流）。
+const String kPrefLastReleaseEtag = 'app_update_last_release_etag';
+const String kPrefLastReleaseJson = 'app_update_last_release_json';
 
 /// 偏好键：用户已跳过的版本号。
 const String kPrefSkippedVersion = 'app_update_skipped_version';
@@ -459,23 +467,43 @@ class AppUpdateService {
     final client = _externalClient ?? http.Client();
 
     try {
-      final response = await client.get(
-        uri,
-        headers: <String, String>{
-          'Accept': 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'HealthMate-Android/$currentVersion',
-        },
-      ).timeout(timeout);
+      String? cachedEtag;
+      String? cachedJson;
+      if (readPref != null) {
+        try {
+          cachedEtag = (await readPref!(kPrefLastReleaseEtag))?.trim();
+          cachedJson = (await readPref!(kPrefLastReleaseJson))?.trim();
+        } catch (_) {}
+      }
+
+      final headers = <String, String>{
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'HealthMate-Android/$currentVersion',
+        if (cachedEtag != null &&
+            cachedEtag.isNotEmpty &&
+            cachedJson != null &&
+            cachedJson.isNotEmpty)
+          'If-None-Match': cachedEtag,
+      };
+
+      final response = await client.get(uri, headers: headers).timeout(timeout);
 
       if (response.statusCode == 403 || response.statusCode == 429) {
+        final fallback = await _checkViaWebRedirect(
+          client: client,
+          timeout: timeout,
+          respectCooldown: respectCooldown,
+          respectSkippedVersion: respectSkippedVersion,
+        );
+        if (fallback != null) return fallback;
         return const AppUpdateCheckResult.error('请求过于频繁，请稍后再试');
       }
       if (response.statusCode == 404) {
         if (respectCooldown) await markAutoCheckNow();
         return const AppUpdateCheckResult.upToDate();
       }
-      if (response.statusCode != 200) {
+      if (response.statusCode != 200 && response.statusCode != 304) {
         return AppUpdateCheckResult.error(
           '检查更新失败（HTTP ${response.statusCode}）',
         );
@@ -485,34 +513,26 @@ class AppUpdateService {
         await markAutoCheckNow();
       }
 
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-      if (decoded is! Map<String, dynamic>) {
-        return const AppUpdateCheckResult.error('更新信息格式异常');
-      }
-
-      final tagName = (decoded['tag_name'] as String?)?.trim() ?? '';
-      if (tagName.isEmpty) {
-        return const AppUpdateCheckResult.upToDate();
-      }
-
-      if (!isNewerVersion(tagName, currentVersion)) {
-        return const AppUpdateCheckResult.upToDate();
-      }
-
-      final release = AppReleaseInfo.tryFromGitHubJson(decoded);
-      if (release == null) {
-        return const AppUpdateCheckResult.noApkAsset();
-      }
-
-      if (respectSkippedVersion) {
-        final skipped = await getSkippedVersion();
-        if (skipped != null &&
-            skipped == normalizeVersion(release.version)) {
-          return AppUpdateCheckResult.skipped(release);
+      String rawJson;
+      if (response.statusCode == 304 &&
+          cachedJson != null &&
+          cachedJson.isNotEmpty) {
+        rawJson = cachedJson;
+      } else {
+        rawJson = utf8.decode(response.bodyBytes);
+        final newEtag = response.headers['etag']?.trim();
+        if (writePref != null && newEtag != null && newEtag.isNotEmpty) {
+          try {
+            await writePref!(kPrefLastReleaseEtag, newEtag);
+            await writePref!(kPrefLastReleaseJson, rawJson);
+          } catch (_) {}
         }
       }
 
-      return AppUpdateCheckResult.updateAvailable(release);
+      return await _evaluateReleaseJson(
+        rawJson,
+        respectSkippedVersion: respectSkippedVersion,
+      );
     } on TimeoutException {
       return const AppUpdateCheckResult.error('检查更新超时，请检查网络连接');
     } on SocketException {
@@ -529,6 +549,91 @@ class AppUpdateService {
       if (ownsClient) {
         client.close();
       }
+    }
+  }
+
+  Future<AppUpdateCheckResult> _evaluateReleaseJson(
+    String rawJson, {
+    required bool respectSkippedVersion,
+  }) async {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) {
+      return const AppUpdateCheckResult.error('更新信息格式异常');
+    }
+    final tagName = (decoded['tag_name'] as String?)?.trim() ?? '';
+    if (tagName.isEmpty || !isNewerVersion(tagName, currentVersion)) {
+      return const AppUpdateCheckResult.upToDate();
+    }
+    final release = AppReleaseInfo.tryFromGitHubJson(decoded);
+    if (release == null) {
+      return const AppUpdateCheckResult.noApkAsset();
+    }
+    if (respectSkippedVersion) {
+      final skipped = await getSkippedVersion();
+      if (skipped != null && skipped == normalizeVersion(release.version)) {
+        return AppUpdateCheckResult.skipped(release);
+      }
+    }
+    return AppUpdateCheckResult.updateAvailable(release);
+  }
+
+  /// GitHub API 触发 403/429 限流时，改用 Releases 网页 302 跳转解析最新 tag 与 APK 链接。
+  Future<AppUpdateCheckResult?> _checkViaWebRedirect({
+    required http.Client client,
+    required Duration timeout,
+    required bool respectCooldown,
+    required bool respectSkippedVersion,
+  }) async {
+    try {
+      final req = http.Request('GET', Uri.parse(kLatestReleaseWebUrl))
+        ..followRedirects = false
+        ..headers['User-Agent'] = 'HealthMate-Android/$currentVersion';
+      final streamed = await client.send(req).timeout(timeout);
+      final location = streamed.headers['location']?.trim() ?? '';
+      await streamed.stream.drain<void>();
+      final tagMatch = RegExp(r'/releases/tag/([^/?#]+)').firstMatch(location);
+      if (tagMatch == null) return null;
+
+      final tagName = Uri.decodeComponent(tagMatch.group(1)!);
+      if (respectCooldown) await markAutoCheckNow();
+      if (!isNewerVersion(tagName, currentVersion)) {
+        return const AppUpdateCheckResult.upToDate();
+      }
+
+      final assetsUri = Uri.parse(
+        'https://github.com/illtree/HealthMate/releases/expanded_assets/$tagName',
+      );
+      final assetsResp = await client
+          .get(assetsUri, headers: {'User-Agent': 'HealthMate-Android/$currentVersion'})
+          .timeout(timeout);
+      if (assetsResp.statusCode != 200) {
+        return const AppUpdateCheckResult.noApkAsset();
+      }
+      final body = utf8.decode(assetsResp.bodyBytes);
+      final apkMatch = RegExp(
+        r'href="(/illtree/HealthMate/releases/download/[^"]+\.apk)"',
+        caseSensitive: false,
+      ).firstMatch(body);
+      if (apkMatch == null) {
+        return const AppUpdateCheckResult.noApkAsset();
+      }
+
+      final release = AppReleaseInfo(
+        version: _stripVersionPrefix(tagName),
+        tagName: tagName,
+        releaseNotes: '',
+        apkDownloadUrl: 'https://github.com${apkMatch.group(1)!}',
+        htmlUrl: 'https://github.com/illtree/HealthMate/releases/tag/$tagName',
+      );
+      if (respectSkippedVersion) {
+        final skipped = await getSkippedVersion();
+        if (skipped != null && skipped == normalizeVersion(release.version)) {
+          return AppUpdateCheckResult.skipped(release);
+        }
+      }
+      return AppUpdateCheckResult.updateAvailable(release);
+    } catch (_) {
+      return null;
     }
   }
 

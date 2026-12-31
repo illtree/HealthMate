@@ -2,13 +2,21 @@ import 'package:uuid/uuid.dart';
 
 /// 慢性病记录
 class ChronicCondition {
-  final String name;        // 病名
-  final String? diagnosedYear; // 确诊年份
+  final String name;
+  final String? diagnosedYear; // 确诊时间（年份或 YYYY-MM / YYYY-MM-DD）
+  final String? status;
+  final String? hospital;
+  final String? treatments;
+  final String? recommendedTreatments;
   final String? notes;
 
   const ChronicCondition({
     required this.name,
     this.diagnosedYear,
+    this.status,
+    this.hospital,
+    this.treatments,
+    this.recommendedTreatments,
     this.notes,
   });
 }
